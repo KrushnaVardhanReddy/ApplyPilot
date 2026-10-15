@@ -157,6 +157,7 @@ def apply(
     mark_failed: Optional[str] = typer.Option(None, "--mark-failed", help="Manually mark a job URL as failed (provide URL)."),
     fail_reason: Optional[str] = typer.Option(None, "--fail-reason", help="Reason for --mark-failed."),
     reset_failed: bool = typer.Option(False, "--reset-failed", help="Reset all failed jobs for retry."),
+    engine: str = typer.Option("browser-use", "--engine", "-e", help="Auto-apply engine: 'browser-use' or 'claude'."),
 ) -> None:
     """Launch auto-apply to submit job applications."""
     _bootstrap()
@@ -186,8 +187,12 @@ def apply(
 
     # --- Full apply mode ---
 
-    # Check 1: Tier 3 required (Claude Code CLI + Chrome)
-    check_tier(3, "auto-apply")
+    # Check 1: Engine requirements
+    if engine == "claude":
+        check_tier(3, "auto-apply (claude engine)")
+    else:
+        # browser-use only requires Tier 2 (LLM configured) + Chrome
+        check_tier(2, "auto-apply (browser-use engine)")
 
     # Check 2: Profile exists
     if not _profile_path.exists():
@@ -235,6 +240,7 @@ def apply(
     effective_limit = limit if limit is not None else (0 if continuous else 1)
 
     console.print("\n[bold blue]Launching Auto-Apply[/bold blue]")
+    console.print(f"  Engine:   {engine}")
     console.print(f"  Limit:    {'unlimited' if continuous else effective_limit}")
     console.print(f"  Workers:  {workers}")
     console.print(f"  Model:    {model}")
@@ -253,6 +259,7 @@ def apply(
         dry_run=dry_run,
         continuous=continuous,
         workers=workers,
+        engine=engine,
     )
 
 

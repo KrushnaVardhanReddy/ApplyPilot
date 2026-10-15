@@ -548,7 +548,8 @@ def _is_permanent_failure(result: str) -> bool:
 def worker_loop(worker_id: int = 0, limit: int = 1,
                 target_url: str | None = None,
                 min_score: int = 7, headless: bool = False,
-                model: str = "sonnet", dry_run: bool = False) -> tuple[int, int]:
+                model: str = "sonnet", dry_run: bool = False,
+                engine: str = "claude") -> tuple[int, int]:
     """Run jobs sequentially until limit is reached or queue is empty.
 
     Args:
@@ -557,8 +558,9 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
         target_url: Apply to a specific URL.
         min_score: Minimum fit_score threshold.
         headless: Run Chrome headless.
-        model: Claude model name.
+        model: Claude / LLM model name.
         dry_run: Don't click Submit.
+        engine: "claude" or "browser-use".
 
     Returns:
         Tuple of (applied_count, failed_count).
@@ -598,11 +600,31 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 
         chrome_proc = None
         try:
-            add_event(f"[W{worker_id}] Launching Chrome...")
-            chrome_proc = launch_chrome(worker_id, port=port, headless=headless)
+            if engine == "browser-use":
+                from applypilot.apply.browser_agent import run_browser_use_apply
+                add_event(f"[W{worker_id}] Starting browser-use: {job['title'][:35]}")
+                update_state(worker_id, status="applying", job_title=job["title"],
+                             company=job.get("site", ""), score=job.get("fit_score", 0),
+                             start_time=time.time(), actions=1, last_action="browser-use running")
 
-            result, duration_ms = run_job(job, port=port, worker_id=worker_id,
-                                            model=model, dry_run=dry_run)
+                resume_path = job.get("tailored_resume_path")
+                pdf_path = Path(resume_path).with_suffix(".pdf") if resume_path else config.RESUME_PDF_PATH
+                txt_path = Path(resume_path).with_suffix(".txt") if resume_path else None
+                tailored_text = txt_path.read_text(encoding="utf-8") if txt_path and txt_path.exists() else ""
+
+                result, duration_ms = run_browser_use_apply(
+                    job=job,
+                    resume_pdf_path=pdf_path,
+                    tailored_text=tailored_text,
+                    headless=headless,
+                    dry_run=dry_run,
+                )
+            else:
+                add_event(f"[W{worker_id}] Launching Chrome...")
+                chrome_proc = launch_chrome(worker_id, port=port, headless=headless)
+
+                result, duration_ms = run_job(job, port=port, worker_id=worker_id,
+                                                model=model, dry_run=dry_run)
 
             if result == "skipped":
                 release_lock(job["url"])
@@ -653,7 +675,8 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 def main(limit: int = 1, target_url: str | None = None,
          min_score: int = 7, headless: bool = False, model: str = "sonnet",
          dry_run: bool = False, continuous: bool = False,
-         poll_interval: int = 60, workers: int = 1) -> None:
+         poll_interval: int = 60, workers: int = 1,
+         engine: str = "claude") -> None:
     """Launch the apply pipeline.
 
     Args:
@@ -737,6 +760,7 @@ def main(limit: int = 1, target_url: str | None = None,
                     headless=headless,
                     model=model,
                     dry_run=dry_run,
+                    engine=engine,
                 )
             else:
                 # Multi-worker — distribute limit across workers
@@ -760,6 +784,7 @@ def main(limit: int = 1, target_url: str | None = None,
                             headless=headless,
                             model=model,
                             dry_run=dry_run,
+                            engine=engine,
                         ): i
                         for i in range(workers)
                     }
