@@ -5,11 +5,125 @@ and exports to PDF using headless Chromium via Playwright.
 """
 
 import logging
+import re
 from pathlib import Path
 
 from applypilot.config import TAILORED_DIR
 
 log = logging.getLogger(__name__)
+
+
+def build_markdown_html(md_text: str) -> str:
+    """Render a markdown resume to clean, professional, ATS-friendly HTML for PDF generation."""
+    try:
+        from markdown_it import MarkdownIt
+        md = MarkdownIt("commonmark", {"breaks": True, "html": True})
+    except ImportError:
+        import markdown
+        md = None
+
+    # Handle custom spacing commands like \\[10px] and \\newpage
+    cleaned = re.sub(r'\\\\\[\s*\d+px\s*\]', '<div class="spacer"></div>', md_text)
+    cleaned = re.sub(r'\\newpage', '<div class="page-break"></div>', cleaned)
+
+    if md is not None:
+        body_html = md.render(cleaned)
+    else:
+        body_html = markdown.markdown(cleaned)
+
+    # Return styled HTML document
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+@page {{
+    size: letter;
+    margin: 0.45in 0.55in;
+}}
+* {{
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}}
+body {{
+    font-family: 'Calibri', 'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+    font-size: 9.8pt;
+    line-height: 1.38;
+    color: #1a1a1a;
+    background: #ffffff;
+}}
+h1 {{
+    font-size: 19pt;
+    font-weight: 700;
+    color: #1a3a5c;
+    text-align: center;
+    letter-spacing: 0.5px;
+    margin-bottom: 2px;
+}}
+h1 + p {{
+    text-align: center;
+    font-size: 9pt;
+    color: #4a5568;
+    margin-bottom: 8px;
+}}
+h2 {{
+    font-size: 11pt;
+    font-weight: 700;
+    color: #1a3a5c;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    border-bottom: 1.5px solid #2a7ab5;
+    padding-bottom: 2px;
+    margin-top: 10px;
+    margin-bottom: 5px;
+    page-break-after: avoid;
+}}
+h3 {{
+    font-size: 10.2pt;
+    font-weight: 700;
+    color: #2d3748;
+    margin-top: 8px;
+    margin-bottom: 2px;
+    page-break-after: avoid;
+}}
+p {{
+    margin-bottom: 4px;
+}}
+hr {{
+    display: none;
+}}
+ul {{
+    margin-left: 18px;
+    margin-bottom: 6px;
+}}
+li {{
+    font-size: 9.4pt;
+    line-height: 1.34;
+    margin-bottom: 2.5px;
+}}
+strong {{
+    font-weight: 600;
+    color: #0f2438;
+}}
+a {{
+    color: #2a7ab5;
+    text-decoration: none;
+}}
+.spacer {{
+    height: 8px;
+}}
+.page-break {{
+    page-break-before: always;
+    break-before: page;
+}}
+</style>
+</head>
+<body>
+{body_html}
+</body>
+</html>"""
+
 
 
 # ── Resume Parser ────────────────────────────────────────────────────────
@@ -360,10 +474,10 @@ def render_pdf(html: str, output_path: str) -> None:
 def convert_to_pdf(
     text_path: Path, output_path: Path | None = None, html_only: bool = False
 ) -> Path:
-    """Convert a text resume/cover letter to PDF.
+    """Convert a text or markdown resume/cover letter to PDF.
 
     Args:
-        text_path: Path to the .txt file to convert.
+        text_path: Path to the .txt or .md file to convert.
         output_path: Optional override for the output path. Defaults to same
             name with .pdf extension.
         html_only: If True, output HTML instead of PDF.
@@ -373,8 +487,13 @@ def convert_to_pdf(
     """
     text_path = Path(text_path)
     text = text_path.read_text(encoding="utf-8")
-    resume = parse_resume(text)
-    html = build_html(resume)
+
+    # If it is markdown, render with build_markdown_html
+    if text_path.suffix.lower() == ".md" or text.lstrip().startswith("#"):
+        html = build_markdown_html(text)
+    else:
+        resume = parse_resume(text)
+        html = build_html(resume)
 
     if html_only:
         out = output_path or text_path.with_suffix(".html")
@@ -391,9 +510,9 @@ def convert_to_pdf(
 
 
 def batch_convert(limit: int = 50) -> int:
-    """Convert .txt files in TAILORED_DIR that don't have corresponding PDFs.
+    """Convert .txt and .md files in TAILORED_DIR that don't have corresponding PDFs.
 
-    Scans for .txt files (excluding _JOB.txt and _REPORT.json), checks if a
+    Scans for .txt and .md files (excluding _JOB.txt and _REPORT.json), checks if a
     .pdf with the same stem already exists, and converts any that are missing.
 
     Args:
@@ -406,11 +525,10 @@ def batch_convert(limit: int = 50) -> int:
         log.warning("Tailored directory does not exist: %s", TAILORED_DIR)
         return 0
 
-    txt_files = sorted(TAILORED_DIR.glob("*.txt"))
+    files = sorted(list(TAILORED_DIR.glob("*.txt")) + list(TAILORED_DIR.glob("*.md")))
     # Exclude _JOB.txt and _CL.txt files from resume conversion
-    # (they get their own conversion calls)
     candidates = [
-        f for f in txt_files
+        f for f in files
         if not f.name.endswith("_JOB.txt")
     ]
 

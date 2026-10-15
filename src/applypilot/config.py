@@ -12,6 +12,7 @@ APP_DIR = Path(os.environ.get("APPLYPILOT_DIR", Path.home() / ".applypilot"))
 DB_PATH = APP_DIR / "applypilot.db"
 PROFILE_PATH = APP_DIR / "profile.json"
 RESUME_PATH = APP_DIR / "resume.txt"
+RESUME_MD_PATH = APP_DIR / "resume.md"
 RESUME_PDF_PATH = APP_DIR / "resume.pdf"
 SEARCH_CONFIG_PATH = APP_DIR / "searches.yaml"
 ENV_PATH = APP_DIR / ".env"
@@ -99,6 +100,23 @@ def load_profile() -> dict:
             f"Profile not found at {PROFILE_PATH}. Run `applypilot init` first."
         )
     return json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+
+
+def get_resume_path() -> Path:
+    """Return the master resume path (.md or .txt)."""
+    if RESUME_MD_PATH.exists():
+        return RESUME_MD_PATH
+    return RESUME_PATH
+
+
+def load_resume_text() -> str:
+    """Load master resume text from resume.md or resume.txt."""
+    path = get_resume_path()
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Resume not found at {RESUME_PATH} or {RESUME_MD_PATH}. Run `applypilot init` first."
+        )
+    return path.read_text(encoding="utf-8")
 
 
 def load_search_config() -> dict:

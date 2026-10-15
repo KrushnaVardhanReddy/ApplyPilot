@@ -23,6 +23,7 @@ from applypilot.config import (
     ENV_PATH,
     PROFILE_PATH,
     RESUME_PATH,
+    RESUME_MD_PATH,
     RESUME_PDF_PATH,
     SEARCH_CONFIG_PATH,
     ensure_dirs,
@@ -37,7 +38,7 @@ console = Console()
 
 def _setup_resume() -> None:
     """Prompt for resume file and copy into APP_DIR."""
-    console.print(Panel("[bold]Step 1: Resume[/bold]\nPoint to your master resume file (.txt or .pdf)."))
+    console.print(Panel("[bold]Step 1: Resume[/bold]\nPoint to your master resume file (.md, .txt, or .pdf)."))
 
     while True:
         path_str = Prompt.ask("Resume file path")
@@ -48,27 +49,43 @@ def _setup_resume() -> None:
             continue
 
         suffix = src.suffix.lower()
-        if suffix not in (".txt", ".pdf"):
-            console.print("[red]Unsupported format.[/red] Provide a .txt or .pdf file.")
+        if suffix not in (".md", ".txt", ".pdf"):
+            console.print("[red]Unsupported format.[/red] Provide a .md, .txt, or .pdf file.")
             continue
 
-        if suffix == ".txt":
+        if suffix == ".md":
+            shutil.copy2(src, RESUME_MD_PATH)
+            # Also keep resume.txt in sync as plain text
+            shutil.copy2(src, RESUME_PATH)
+            console.print(f"[green]Copied to {RESUME_MD_PATH}[/green]")
+            try:
+                from applypilot.scoring.pdf import convert_to_pdf
+                convert_to_pdf(RESUME_MD_PATH, RESUME_PDF_PATH)
+                console.print(f"[green]Generated {RESUME_PDF_PATH}[/green]")
+            except Exception as e:
+                console.print(f"[yellow]PDF generation preview skipped: {e}[/yellow]")
+        elif suffix == ".txt":
             shutil.copy2(src, RESUME_PATH)
             console.print(f"[green]Copied to {RESUME_PATH}[/green]")
         elif suffix == ".pdf":
             shutil.copy2(src, RESUME_PDF_PATH)
             console.print(f"[green]Copied to {RESUME_PDF_PATH}[/green]")
 
-            # Also ask for a plain-text version for LLM consumption
+            # Also ask for a plain-text/markdown version for LLM consumption
             txt_path_str = Prompt.ask(
-                "Plain-text version of your resume (.txt)",
+                "Plain-text or Markdown version of your resume (.md or .txt)",
                 default="",
             )
             if txt_path_str.strip():
                 txt_src = Path(txt_path_str.strip().strip('"').strip("'")).expanduser().resolve()
                 if txt_src.exists():
-                    shutil.copy2(txt_src, RESUME_PATH)
-                    console.print(f"[green]Copied to {RESUME_PATH}[/green]")
+                    if txt_src.suffix.lower() == ".md":
+                        shutil.copy2(txt_src, RESUME_MD_PATH)
+                        shutil.copy2(txt_src, RESUME_PATH)
+                        console.print(f"[green]Copied to {RESUME_MD_PATH}[/green]")
+                    else:
+                        shutil.copy2(txt_src, RESUME_PATH)
+                        console.print(f"[green]Copied to {RESUME_PATH}[/green]")
                 else:
                     console.print("[yellow]File not found, skipping plain-text copy.[/yellow]")
         break

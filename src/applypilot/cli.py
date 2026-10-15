@@ -357,12 +357,15 @@ def doctor() -> None:
         results.append(("profile.json", fail_mark, "Run 'applypilot init' to create"))
 
     # Resume
-    if RESUME_PATH.exists():
+    from applypilot.config import RESUME_MD_PATH
+    if RESUME_MD_PATH.exists():
+        results.append(("resume.md", ok_mark, str(RESUME_MD_PATH)))
+    elif RESUME_PATH.exists():
         results.append(("resume.txt", ok_mark, str(RESUME_PATH)))
     elif RESUME_PDF_PATH.exists():
-        results.append(("resume.txt", warn_mark, "Only PDF found — plain-text needed for AI stages"))
+        results.append(("resume", warn_mark, "Only PDF found — markdown or plain-text needed for AI stages"))
     else:
-        results.append(("resume.txt", fail_mark, "Run 'applypilot init' to add your resume"))
+        results.append(("resume", fail_mark, "Run 'applypilot init' to add your resume"))
 
     # Search config
     if SEARCH_CONFIG_PATH.exists():
