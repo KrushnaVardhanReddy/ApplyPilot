@@ -30,6 +30,7 @@ def _detect_provider() -> tuple[str, str, str]:
     gemini_key = os.environ.get("GEMINI_API_KEY", "")
     openai_key = os.environ.get("OPENAI_API_KEY", "")
     local_url = os.environ.get("LLM_URL", "")
+    llm_base_url = os.environ.get("LLM_BASE_URL", "")
     model_override = os.environ.get("LLM_MODEL", "")
 
     if gemini_key and not local_url:
@@ -40,9 +41,15 @@ def _detect_provider() -> tuple[str, str, str]:
         )
 
     if openai_key and not local_url:
+        base_url = llm_base_url.rstrip("/") if llm_base_url else "https://api.openai.com/v1"
+        model = model_override or "gpt-4o-mini"
+        if llm_base_url and "cloudflare.com" in llm_base_url and not (
+            model_override.startswith("@cf/") or model_override.startswith("@hf/")
+        ):
+            model = os.environ.get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct-fast")
         return (
-            "https://api.openai.com/v1",
-            model_override or "gpt-4o-mini",
+            base_url,
+            model,
             openai_key,
         )
 

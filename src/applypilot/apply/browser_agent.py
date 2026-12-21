@@ -28,6 +28,7 @@ def _get_browser_use_llm():
     gemini_key = os.environ.get("GEMINI_API_KEY", "")
     openai_key = os.environ.get("OPENAI_API_KEY", "")
     local_url = os.environ.get("LLM_URL", "")
+    llm_base_url = os.environ.get("LLM_BASE_URL", "")
     model_override = os.environ.get("LLM_MODEL", "")
 
     # Local Ollama / OpenAI-compatible endpoint
@@ -52,11 +53,21 @@ def _get_browser_use_llm():
             model=model_override or "gemini-2.0-flash",
         )
 
-    # OpenAI
+    # OpenAI (or OpenAI-compatible via LLM_BASE_URL)
     if openai_key:
+        model = model_override or "gpt-4o-mini"
+        kwargs: dict[str, Any] = {
+            "api_key": openai_key,
+        }
+        if llm_base_url:
+            kwargs["base_url"] = llm_base_url.rstrip("/")
+            if "cloudflare.com" in llm_base_url and not (
+                model_override.startswith("@cf/") or model_override.startswith("@hf/")
+            ):
+                model = os.environ.get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct-fast")
         return ChatOpenAI(
-            model=model_override or "gpt-4o-mini",
-            api_key=openai_key,
+            model=model,
+            **kwargs,
         )
 
     raise RuntimeError(
