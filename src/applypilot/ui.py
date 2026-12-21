@@ -21,7 +21,7 @@ def _list_users() -> list[str]:
 
 
 def _ensure_ui_columns(conn: sqlite3.Connection) -> None:
-    for col_def in ("score REAL", "status TEXT"):
+    for col_def in ("score REAL", "base_score REAL", "status TEXT"):
         try:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_def}")
         except sqlite3.OperationalError:
@@ -43,6 +43,7 @@ def _load_jobs(
         """
         SELECT rowid AS id, url, title, site, tailored_resume_path,
                discovered_at, tailored_at,
+               base_score,
                COALESCE(score, fit_score) AS score,
                COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
         FROM jobs
@@ -113,6 +114,7 @@ def _update_job_status(job_id: int, status: str, user: str | None) -> dict[str, 
         """
         SELECT rowid AS id, url, title, site, tailored_resume_path,
                discovered_at, tailored_at,
+               base_score,
                COALESCE(score, fit_score) AS score,
                COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
         FROM jobs
@@ -151,6 +153,7 @@ def _draft_single_job(job_id: int, user: str | None) -> dict[str, Any]:
 
     export_result = state.get("export_result") or {}
     tailored_resume_path = export_result.get("resume_pdf") or ""
+    base_score = state.get("base_ats_score")
     score = state.get("ats_score")
 
     conn.execute(
@@ -158,19 +161,21 @@ def _draft_single_job(job_id: int, user: str | None) -> dict[str, Any]:
         UPDATE jobs
         SET tailored_resume_path = ?,
             tailored_at = CURRENT_TIMESTAMP,
+            base_score = ?,
             score = ?,
             fit_score = ?,
             status = 'drafted',
             apply_status = 'drafted'
         WHERE rowid = ?
         """,
-        (tailored_resume_path, score, score, job_id),
+        (tailored_resume_path, base_score, score, score, job_id),
     )
     conn.commit()
     updated = conn.execute(
         """
         SELECT rowid AS id, url, title, tailored_resume_path,
                discovered_at, tailored_at,
+               base_score,
                COALESCE(score, fit_score) AS score,
                COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
         FROM jobs
@@ -207,7 +212,15 @@ def _render_row(job: dict[str, Any], user: str | None) -> str:
     else:
         resume_cell = "No"
     score = job.get("score")
-    score_str = f"{float(score):.1f}%" if score is not None else "—"
+    base_score = job.get("base_score")
+    if score is not None and base_score is not None:
+        diff = float(score) - float(base_score)
+        sign = "+" if diff >= 0 else ""
+        score_str = f"{float(score):.1f}%<br><small>Before: {float(base_score):.1f}% ({sign}{diff:.1f}%)</small>"
+    elif score is not None:
+        score_str = f"{float(score):.1f}%"
+    else:
+        score_str = "—"
     status = html.escape(str(job.get("status") or "pending"))
     discovered = _short_date(job.get("discovered_at"))
     tailored = _short_date(job.get("tailored_at"))

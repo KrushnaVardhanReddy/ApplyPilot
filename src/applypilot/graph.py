@@ -26,6 +26,7 @@ class PipelineState(TypedDict, total=False):
     current_job: dict[str, Any]
     job_description: str
     tailored_resume: dict[str, Any]
+    base_ats_score: float
     ats_score: float
     approved: bool
     auto_apply: bool
@@ -188,6 +189,7 @@ def tailor_resume(
             }
 
     jd = state.get("job_description") or ""
+    base_ats_score = _compute_ats_score(tailored, jd)
     tailored = _tailor_with_cloudflare(tailored, jd)
 
     # Reorder existing skill groups so those matching the JD appear first (0 extra tokens)
@@ -205,26 +207,31 @@ def tailor_resume(
     is_valid, errors, _ = validate_reactive_resume(tailored)
     if not is_valid:
         log.warning("Tailored resume failed schema validation: %s", errors)
-        return {"tailored_resume": tailored, "error": "; ".join(errors)}
+        return {"tailored_resume": tailored, "base_ats_score": base_ats_score, "error": "; ".join(errors)}
 
-    return {"tailored_resume": tailored}
+    return {"tailored_resume": tailored, "base_ats_score": base_ats_score}
+
+
+def _compute_ats_score(resume: dict[str, Any], jd: str) -> float:
+    """Compute an ATS keyword overlap score between a resume dict and a job description."""
+    jd_lower = (jd or "").lower()
+    if not jd_lower or not resume:
+        return 0.0
+
+    resume_text = str(resume).lower()
+    jd_words = {w for w in jd_lower.split() if len(w) > 3}
+    if not jd_words:
+        return 0.0
+
+    matched = sum(1 for w in jd_words if w in resume_text)
+    return round((matched / len(jd_words)) * 100, 2)
 
 
 def score_ats(state: PipelineState) -> PipelineState:
     """Compute an ATS keyword overlap score between JD and tailored resume."""
-    jd = (state.get("job_description") or "").lower()
+    jd = state.get("job_description") or ""
     resume = state.get("tailored_resume") or {}
-    if not jd or not resume:
-        return {"ats_score": 0.0}
-
-    resume_text = str(resume).lower()
-    jd_words = {w for w in jd.split() if len(w) > 3}
-    if not jd_words:
-        return {"ats_score": 0.0}
-
-    matched = sum(1 for w in jd_words if w in resume_text)
-    score = round((matched / len(jd_words)) * 100, 2)
-    return {"ats_score": score}
+    return {"ats_score": _compute_ats_score(resume, jd)}
 
 
 def hitl_approval(state: PipelineState) -> PipelineState:
@@ -394,6 +401,7 @@ def export_or_apply(state: PipelineState) -> PipelineState:
     export_result: dict[str, Any] = {
         "status": "exported",
         "job_url": job_url,
+        "base_ats_score": state.get("base_ats_score", 0.0),
         "ats_score": state.get("ats_score", 0.0),
         "output_dir": str(output_dir),
         "resume_json": str(json_path),
@@ -437,10 +445,10 @@ def build_pipeline_graph(checkpointer: Any = None):
 
 
 def _ensure_batch_columns(conn: Any) -> None:
-    """Ensure `score` and `status` columns exist on the `jobs` table."""
+    """Ensure `score`, `base_score`, and `status` columns exist on the `jobs` table."""
     import sqlite3
 
-    for col_def in ("score REAL", "status TEXT"):
+    for col_def in ("score REAL", "base_score REAL", "status TEXT"):
         try:
             conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_def}")
         except sqlite3.OperationalError:
@@ -501,6 +509,7 @@ def run_batch_draft(
 
             export_res = state.get("export_result") or {}
             resume_pdf = export_res.get("resume_pdf") or export_res.get("resume_json") or ""
+            base_ats_score = float(state.get("base_ats_score", 0.0))
             ats_score = float(state.get("ats_score", 0.0))
             now = datetime.now(timezone.utc).isoformat()
 
@@ -509,12 +518,13 @@ def run_batch_draft(
                 UPDATE jobs
                 SET tailored_resume_path = ?,
                     tailored_at = ?,
+                    base_score = ?,
                     score = ?,
                     fit_score = ?,
                     status = 'drafted'
                 WHERE url = ?
                 """,
-                (resume_pdf, now, ats_score, int(round(ats_score)), job["url"]),
+                (resume_pdf, now, base_ats_score, ats_score, int(round(ats_score)), job["url"]),
             )
             conn.commit()
             results.append(
@@ -522,6 +532,7 @@ def run_batch_draft(
                     "id": job["id"],
                     "url": job["url"],
                     "title": job["title"],
+                    "base_score": base_ats_score,
                     "score": ats_score,
                     "status": "drafted",
                     "tailored_resume_path": resume_pdf,
