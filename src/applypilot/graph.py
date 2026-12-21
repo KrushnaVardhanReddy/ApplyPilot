@@ -1,7 +1,12 @@
 """LangGraph + Human-in-the-Loop (HITL) job application pipeline."""
 
+import copy
+import json
 import logging
+import os
 from typing import Any, TypedDict
+
+import httpx
 
 from applypilot.config import LocalProfileStore, ProfileStore, get_user_paths
 from applypilot.discovery.searxng import discover_searxng_jobs
@@ -23,12 +28,19 @@ class PipelineState(TypedDict, total=False):
     tailored_resume: dict[str, Any]
     ats_score: float
     approved: bool
+    auto_apply: bool
     export_result: dict[str, Any]
     error: str | None
 
 
 def search_jobs(state: PipelineState) -> PipelineState:
     """Discover jobs via SearXNG and deduplicate against SQLite."""
+    current = state.get("current_job") or {}
+    if state.get("job_description") or current.get("url"):
+        return {
+            "jobs": state.get("jobs", []),
+            "current_job": current,
+        }
     keywords = state.get("keywords", "")
     location = state.get("location")
     db_path = get_user_paths(state.get("user"))["db_path"]
@@ -42,6 +54,10 @@ def search_jobs(state: PipelineState) -> PipelineState:
 
 def extract_jd(state: PipelineState) -> PipelineState:
     """Extract clean Markdown job description for the current job."""
+    existing_jd = state.get("job_description")
+    if existing_jd:
+        return {"job_description": existing_jd}
+
     job = state.get("current_job") or {}
     url = job.get("url", "")
     jd = job.get("description") or ""
@@ -52,6 +68,71 @@ def extract_jd(state: PipelineState) -> PipelineState:
             jd = crawled
 
     return {"job_description": jd}
+
+
+def _tailor_with_cloudflare(resume: dict[str, Any], jd: str) -> dict[str, Any]:
+    """Tailor resume headline and summary using Cloudflare Workers AI."""
+    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+    api_token = os.getenv("CLOUDFLARE_API_TOKEN")
+    if not account_id or not api_token or not jd.strip():
+        log.debug("Cloudflare Workers AI tailoring skipped (missing credentials or empty JD)")
+        return resume
+
+    model = os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+
+    current_headline = (resume.get("basics") or {}).get("headline", "")
+    current_summary = (resume.get("summary") or {}).get("content", "")
+    prompt = (
+        "Tailor the candidate's resume headline and summary to match the job description "
+        "without fabricating any experience. Return ONLY a JSON object with keys "
+        '"headline" (string) and "summary_html" (HTML string).\n\n'
+        f"Current headline: {current_headline}\n"
+        f"Current summary: {current_summary}\n\n"
+        f"Job description:\n{jd[:4000]}"
+    )
+
+    try:
+        resp = httpx.post(
+            url,
+            headers={"Authorization": f"Bearer {api_token}"},
+            json={
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a resume tailoring assistant. Respond strictly with valid JSON "
+                            'containing "headline" and "summary_html". Do not fabricate experience.'
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ]
+            },
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        raw_text = (payload.get("result") or {}).get("response", "").strip()
+        if raw_text.startswith("```"):
+            raw_text = raw_text.strip("`")
+            if raw_text.startswith("json"):
+                raw_text = raw_text[4:].strip()
+        parsed = json.loads(raw_text)
+
+        tailored = copy.deepcopy(resume)
+        if isinstance(parsed.get("headline"), str) and parsed["headline"].strip():
+            tailored.setdefault("basics", {})["headline"] = parsed["headline"].strip()
+        if isinstance(parsed.get("summary_html"), str) and parsed["summary_html"].strip():
+            tailored.setdefault("summary", {})["content"] = parsed["summary_html"].strip()
+
+        is_valid, errors, _ = validate_reactive_resume(tailored)
+        if not is_valid:
+            log.warning("Cloudflare-tailored resume failed validation, falling back: %s", errors)
+            return resume
+        return tailored
+    except Exception as exc:
+        log.warning("Cloudflare Workers AI tailoring failed, falling back to base resume: %s", exc)
+        return resume
 
 
 def tailor_resume(
@@ -100,6 +181,9 @@ def tailor_resume(
                 "sections": {},
             }
 
+    jd = state.get("job_description") or ""
+    tailored = _tailor_with_cloudflare(tailored, jd)
+
     is_valid, errors, _ = validate_reactive_resume(tailored)
     if not is_valid:
         log.warning("Tailored resume failed schema validation: %s", errors)
@@ -141,18 +225,172 @@ def hitl_approval(state: PipelineState) -> PipelineState:
     return {"approved": approved}
 
 
+def _render_reactive_resume_html(resume: dict[str, Any], template: str = "two-column") -> str:
+    """Render Reactive Resume JSON into a clean colorful HTML document ('two-column' or 'single-column')."""
+    import html as html_lib
+
+    esc = lambda s: html_lib.escape(str(s or ""))
+    basics = resume.get("basics") or {}
+    sections = resume.get("sections") or {}
+
+    name = esc(basics.get("name", "Candidate"))
+    headline = esc(basics.get("headline", ""))
+    contact_parts = [
+        esc(basics.get("email")),
+        esc(basics.get("phone")),
+        esc(basics.get("location")),
+        esc((basics.get("url") or {}).get("href") if isinstance(basics.get("url"), dict) else basics.get("url")),
+    ]
+    contact_html = " &bull; ".join(p for p in contact_parts if p)
+
+    # Left column: Skills & Education
+    skills_items = (sections.get("skills") or {}).get("items") or []
+    skills_html = ""
+    for item in skills_items:
+        if not item.get("visible", True):
+            continue
+        kw = ", ".join(esc(k) for k in (item.get("keywords") or []))
+        desc = esc(item.get("description"))
+        skills_html += f'<div class="skill-group"><strong>{esc(item.get("name"))}</strong><div>{kw or desc}</div></div>'
+
+    edu_items = (sections.get("education") or {}).get("items") or []
+    edu_html = ""
+    for item in edu_items:
+        if not item.get("visible", True):
+            continue
+        edu_html += (
+            f'<div class="entry"><strong>{esc(item.get("school") or item.get("institution"))}</strong>'
+            f'<div class="meta">{esc(item.get("degree") or item.get("studyType"))} {esc(item.get("area"))}</div>'
+            f'<div class="meta">{esc(item.get("period") or item.get("date"))}</div></div>'
+        )
+
+    # Right column: Summary, Experience, Projects
+    summary_content = (resume.get("summary") or sections.get("summary") or {}).get("content", "")
+    exp_items = (sections.get("experience") or {}).get("items") or []
+    exp_html = ""
+    for item in exp_items:
+        if not item.get("visible", True):
+            continue
+        exp_html += (
+            f'<div class="entry"><div class="entry-hdr"><strong>{esc(item.get("position"))}</strong>'
+            f'<span>{esc(item.get("period") or item.get("date"))}</span></div>'
+            f'<div class="meta">{esc(item.get("company"))} {esc(item.get("location"))}</div>'
+            f'<div class="summary-text">{item.get("description") or item.get("summary") or ""}</div></div>'
+        )
+
+    proj_items = (sections.get("projects") or {}).get("items") or []
+    proj_html = ""
+    for item in proj_items:
+        if not item.get("visible", True):
+            continue
+        proj_html += (
+            f'<div class="entry"><div class="entry-hdr"><strong>{esc(item.get("name"))}</strong>'
+            f'<span>{esc(item.get("period") or item.get("date"))}</span></div>'
+            f'<div class="summary-text">{item.get("description") or item.get("summary") or ""}</div></div>'
+        )
+
+    if template == "single-column":
+        body_html = f"""  <div class="single-col">
+    {"<h2>Summary</h2><div class='summary-text'>" + summary_content + "</div>" if summary_content else ""}
+    {"<h2>Experience</h2>" + exp_html if exp_html else ""}
+    {"<h2>Skills</h2>" + skills_html if skills_html else ""}
+    {"<h2>Projects</h2>" + proj_html if proj_html else ""}
+    {"<h2>Education</h2>" + edu_html if edu_html else ""}
+  </div>
+</body></html>"""
+    else:
+        body_html = f"""  <div class="grid">
+    <div class="col-left">
+      {"<h2>Skills</h2>" + skills_html if skills_html else ""}
+      {"<h2>Experience</h2>" + exp_html if exp_html else ""}
+      {"<h2>Education</h2>" + edu_html if edu_html else ""}
+    </div>
+    <div class="col-right">
+      {"<h2>Summary</h2><div class='summary-text'>" + summary_content + "</div>" if summary_content else ""}
+      {"<h2>Projects</h2>" + proj_html if proj_html else ""}
+    </div>
+  </div>
+</body></html>"""
+
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+  @page {{ size: letter; margin: 0.4in; }}
+  body {{ font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; margin: 0; font-size: 9.5pt; line-height: 1.35; }}
+  .header {{ background: linear-gradient(135deg, #1e3a8a, #0f766e); color: #fff; padding: 16px 20px; border-radius: 6px; margin-bottom: 14px; }}
+  .header h1 {{ margin: 0; font-size: 20pt; letter-spacing: 0.5px; }}
+  .header .headline {{ font-size: 10.5pt; opacity: 0.92; margin-top: 2px; }}
+  .header .contact {{ font-size: 8.5pt; opacity: 0.85; margin-top: 6px; }}
+  .grid {{ display: flex; gap: 16px; }}
+  .col-left {{ width: 32%; background: #f8fafc; padding: 12px; border-radius: 6px; border-left: 3px solid #0f766e; }}
+  .col-right {{ width: 68%; }}
+  h2 {{ font-size: 10.5pt; text-transform: uppercase; letter-spacing: 0.8px; color: #1e3a8a; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 3px; margin: 10px 0 6px; }}
+  .skill-group {{ margin-bottom: 8px; font-size: 8.8pt; }}
+  .entry {{ margin-bottom: 9px; }}
+  .entry-hdr {{ display: flex; justify-content: space-between; }}
+  .meta {{ color: #475569; font-size: 8.5pt; margin-bottom: 2px; }}
+  .summary-text p {{ margin: 2px 0; }}
+  .summary-text ul {{ margin: 2px 0 4px 16px; padding: 0; }}
+  .single-col {{ display: flex; flex-direction: column; gap: 4px; }}
+  .single-col .skill-group {{ display: flex; gap: 6px; margin-bottom: 4px; }}
+</style></head><body>
+  <div class="header"><h1>{name}</h1><div class="headline">{headline}</div><div class="contact">{contact_html}</div></div>
+{body_html}"""
+
+
 def export_or_apply(state: PipelineState) -> PipelineState:
-    """Export tailored resume or trigger application if approved."""
+    """Export tailored resume JSON and PDF when approved."""
     if not state.get("approved"):
         return {"export_result": {"status": "skipped", "reason": "not approved"}}
 
-    return {
-        "export_result": {
-            "status": "ready",
-            "job_url": (state.get("current_job") or {}).get("url"),
-            "ats_score": state.get("ats_score", 0.0),
-        }
+    import json
+    import re
+    from pathlib import Path
+
+    from applypilot.config import TAILORED_DIR
+    from applypilot.scoring.pdf import render_pdf
+
+    user = state.get("user")
+    job = state.get("current_job") or {}
+    raw_title = job.get("title") or state.get("keywords") or "tailored-job"
+    job_slug = re.sub(r"[^a-z0-9]+", "-", raw_title.lower()).strip("-") or "tailored-job"
+
+    base_dir = (Path("profiles") / user / "tailored") if user else TAILORED_DIR
+    output_dir = base_dir / job_slug
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    tailored_resume = state.get("tailored_resume") or {}
+    json_path = output_dir / "resume.json"
+    json_path.write_text(json.dumps(tailored_resume, indent=2), encoding="utf-8")
+
+    try:
+        resume_template = LocalProfileStore(user=user).get_profile().get("resume_template", "two-column")
+    except FileNotFoundError:
+        resume_template = "two-column"
+
+    pdf_path = output_dir / "resume.pdf"
+    html = _render_reactive_resume_html(tailored_resume, template=resume_template)
+    render_pdf(html, str(pdf_path))
+
+    job_url = job.get("url")
+    export_result: dict[str, Any] = {
+        "status": "exported",
+        "job_url": job_url,
+        "ats_score": state.get("ats_score", 0.0),
+        "output_dir": str(output_dir),
+        "resume_json": str(json_path),
+        "resume_pdf": str(pdf_path),
     }
+
+    if state.get("auto_apply") and job_url:
+        import subprocess
+        import sys
+
+        cmd = [sys.executable, "-m", "applypilot.cli", "apply", "--url", str(job_url), "--dry-run"]
+        export_result["dry_run_command"] = " ".join(cmd)
+        proc = subprocess.run(cmd, check=False)
+        export_result["apply_returncode"] = proc.returncode
+
+    return {"export_result": export_result}
 
 
 def build_pipeline_graph(checkpointer: Any = None):

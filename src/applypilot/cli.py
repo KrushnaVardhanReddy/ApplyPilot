@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -144,9 +145,12 @@ def run(
 
 @app.command()
 def graph(
-    keywords: str = typer.Option(..., "--keywords", "-k", help="Job search keywords."),
+    keywords: Optional[str] = typer.Option("", "--keywords", "-k", help="Job search keywords."),
     location: Optional[str] = typer.Option(None, "--location", "-l", help="Job location filter."),
     user: Optional[str] = typer.Option(None, "--user", "-u", help="User profile name (e.g. krushna, wife)."),
+    jd_file: Optional[Path] = typer.Option(None, "--jd-file", help="Path to a local job description file (skips search & scrape)."),
+    url: Optional[str] = typer.Option(None, "--url", help="Specific job URL to scrape, tailor, and optionally apply to."),
+    apply: bool = typer.Option(False, "--apply", help="Launch interactive browser fill in --dry-run mode after HITL approval."),
     thread_id: str = typer.Option("cli-session", "--thread-id", help="LangGraph thread ID."),
 ) -> None:
     """Run the LangGraph HITL pipeline with interactive terminal approval."""
@@ -157,12 +161,28 @@ def graph(
 
     from applypilot.graph import build_pipeline_graph
 
+    initial_state: dict = {
+        "keywords": keywords or "",
+        "location": location,
+        "user": user,
+        "auto_apply": apply,
+    }
+    if url:
+        initial_state["current_job"] = {"url": url, "title": url}
+    if jd_file is not None:
+        if not jd_file.exists():
+            console.print(f"[red]JD file not found:[/red] {jd_file}")
+            raise typer.Exit(code=1)
+        initial_state["job_description"] = jd_file.read_text(encoding="utf-8")
+        if not keywords:
+            initial_state["current_job"] = {
+                "title": jd_file.stem,
+                "url": str(jd_file),
+            }
+
     compiled = build_pipeline_graph(checkpointer=MemorySaver())
     config = {"configurable": {"thread_id": thread_id}}
-    result = compiled.invoke(
-        {"keywords": keywords, "location": location, "user": user},
-        config=config,
-    )
+    result = compiled.invoke(initial_state, config=config)
 
     while "__interrupt__" in result:
         interrupts = result["__interrupt__"]

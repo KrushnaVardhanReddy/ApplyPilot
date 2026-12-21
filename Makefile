@@ -4,6 +4,9 @@ APPLYPILOT := $(VENV)/bin/applypilot
 KEYWORDS ?= Senior Go Developer
 LOCATION ?= Remote
 USER ?=
+JD_FILE ?=
+URL ?=
+APPLY ?=
 
 .PHONY: help install searxng-start searxng-stop setup-profile graph run apply doctor
 
@@ -48,7 +51,7 @@ setup-profile:
 	@echo "Ensure GEMINI_API_KEY (or your LLM key) is set in .env"
 
 graph:
-	$(APPLYPILOT) graph --keywords "$(KEYWORDS)" --location "$(LOCATION)" $(if $(USER),--user $(USER),)
+	$(APPLYPILOT) graph --keywords "$(KEYWORDS)" --location "$(LOCATION)" $(if $(USER),--user $(USER),) $(if $(JD_FILE),--jd-file $(JD_FILE),) $(if $(URL),--url "$(URL)",) $(if $(APPLY),--apply,)
 
 run:
 	$(APPLYPILOT) run

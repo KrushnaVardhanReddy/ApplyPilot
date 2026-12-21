@@ -42,6 +42,36 @@ applypilot apply --dry-run  # fill forms without submitting
 
 ---
 
+## Local LangGraph + Multi-User Workflow
+
+1. **Install dependencies into `venv/`:**
+   ```bash
+   make install
+   ```
+2. **Start local SearXNG (Podman):**
+   ```bash
+   make searxng-start
+   ```
+3. **Set up per-user profiles (`profiles/<user>/`):**
+   ```bash
+   make setup-profile USER=krushna
+   make setup-profile USER=wife
+   ```
+   - Place each user's base Reactive Resume JSON at `profiles/<user>/resume.json`.
+   - Set `"resume_template": "two-column"` (default) or `"single-column"` in `profiles/<user>/profile.json`.
+   - Add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` to `.env` for free daily AI tailoring.
+4. **Run Search → Extract → Tailor → Score → HITL Approval → PDF Export:**
+   ```bash
+   # Search ATS boards via SearXNG + Crawl4AI
+   make graph USER=krushna KEYWORDS="Senior Go Developer" LOCATION="Remote"
+
+   # Or draft directly from a saved JD file
+   make graph USER=krushna JD_FILE=jd.txt
+   ```
+   Approved resumes are saved as `resume.json` and `resume.pdf` under `profiles/<user>/tailored/<job_slug>/`.
+
+---
+
 ## Two Paths
 
 ### Full Pipeline (recommended)
