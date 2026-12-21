@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import html
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote
@@ -127,6 +129,22 @@ def _update_job_status(job_id: int, status: str, user: str | None) -> dict[str, 
     return dict(row) if row else None
 
 
+def _apply_single_job(job_id: int, user: str | None) -> dict[str, Any] | None:
+    db_path = get_user_paths(user)["db_path"]
+    conn = get_connection(db_path)
+    _ensure_ui_columns(conn)
+    row = conn.execute("SELECT url FROM jobs WHERE rowid = ?", (job_id,)).fetchone()
+    conn.close()
+    if not row:
+        return None
+    url = row["url"]
+    if url:
+        subprocess.Popen(
+            [sys.executable, "-m", "applypilot.cli", "apply", "--url", url, "--dry-run"]
+        )
+    return _update_job_status(job_id, "approved", user)
+
+
 def _draft_single_job(job_id: int, user: str | None) -> dict[str, Any]:
     from applypilot.graph import export_or_apply, extract_jd, score_ats, tailor_resume
 
@@ -225,6 +243,14 @@ def _render_row(job: dict[str, Any], user: str | None) -> str:
     status = html.escape(str(job.get("status") or "pending"))
     discovered = _short_date(job.get("discovered_at"))
     tailored = _short_date(job.get("tailored_at"))
+    if status == "pending" or not resume_path:
+        primary_btn = f'<button hx-post="/jobs/{jid}/draft{user_q}" hx-target="closest tr" hx-swap="outerHTML" hx-disabled-elt="this">Draft</button>'
+    else:
+        primary_btn = f'<button hx-post="/jobs/{jid}/apply{user_q}" hx-target="closest tr" hx-swap="outerHTML" hx-disabled-elt="this" style="background:#2563eb;color:#fff;border-color:#2563eb;">Apply Now</button>'
+    status_options = "".join(
+        f'<option value="{opt}"{" selected" if status == opt else ""}>{opt.capitalize()}</option>'
+        for opt in ("approved", "applied", "skipped", "pending")
+    )
     return f"""
 <tr id="job-row-{jid}">
   <td>#{jid}</td>
@@ -235,10 +261,10 @@ def _render_row(job: dict[str, Any], user: str | None) -> str:
   <td><span class="badge">{status}</span></td>
   <td><small>Disc: {discovered}<br>Tail: {tailored}</small></td>
   <td class="actions">
-    <button hx-post="/jobs/{jid}/draft{user_q}" hx-target="closest tr" hx-swap="outerHTML" hx-disabled-elt="this">Draft</button>
-    <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"approved"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Approve</button>
-    <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"applied"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Applied</button>
-    <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"skipped"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Skip</button>
+    {primary_btn}
+    <select name="status" hx-post="/jobs/{jid}/status{user_q}" hx-trigger="change" hx-target="#job-row-{jid}" hx-swap="outerHTML">
+      {status_options}
+    </select>
   </td>
 </tr>"""
 
@@ -571,6 +597,16 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
                 return f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
             return _render_row(job, selected_user or None)
 
+        @app.post("/jobs/{job_id}/apply", response_class=HTMLResponse)
+        def apply_job(
+            job_id: int,
+            selected_user: str | None = Query(default=user, alias="user"),
+        ) -> str:
+            job = _apply_single_job(job_id, selected_user or None)
+            if not job:
+                return f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
+            return _render_row(job, selected_user or None)
+
         @app.post("/profile/template")
         def update_template(
             resume_template: str = Form(...),
@@ -715,6 +751,23 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
                     qs = parse_qs(parsed.query)
                     selected = (qs.get("user") or [default_user or ""])[0] or None
                     job = _draft_single_job(job_id, selected)
+                    html_out = (
+                        _render_row(job, selected)
+                        if job
+                        else f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
+                    )
+                    body = html_out.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "apply":
+                    job_id = int(parts[1])
+                    qs = parse_qs(parsed.query)
+                    selected = (qs.get("user") or [default_user or ""])[0] or None
+                    job = _apply_single_job(job_id, selected)
                     html_out = (
                         _render_row(job, selected)
                         if job
