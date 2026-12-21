@@ -291,6 +291,11 @@ def _render_dashboard(
     table {{ width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e8f0; }}
     th, td {{ padding: 0.65rem 0.75rem; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 0.9rem; }}
     th {{ background: #f1f5f9; }}
+    th.sortable {{ cursor: pointer; user-select: none; white-space: nowrap; }}
+    th.sortable:hover {{ background: #e2e8f0; }}
+    .sort-ind {{ font-size: 0.75rem; color: #64748b; margin-left: 0.25rem; }}
+    tr.filter-row th {{ padding: 0.35rem 0.5rem; background: #f8fafc; }}
+    .col-filter {{ width: 100%; box-sizing: border-box; padding: 0.25rem 0.4rem; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 0.8rem; background: #fff; }}
     .badge {{ padding: 0.15rem 0.5rem; border-radius: 999px; background: #e2e8f0; font-size: 0.8rem; }}
     .pdf-link {{ margin-left: 0.4rem; font-size: 0.8rem; color: #2563eb; text-decoration: none; font-weight: 500; }}
     .pdf-link:hover {{ text-decoration: underline; }}
@@ -337,15 +342,149 @@ def _render_dashboard(
              hx-include="[name='user'], [name='status'], [name='source']"
              hx-target="#jobs-tbody" hx-select="#jobs-tbody" hx-swap="outerHTML">
     </div>
-    <table>
+    <table id="jobs-table">
       <thead>
-        <tr><th>Job ID</th><th>Job Title &amp; Link</th><th>Source</th><th>Resume Prepared</th><th>ATS Score</th><th>Applied / Status</th><th>Dates</th><th>Actions</th></tr>
+        <tr>
+          <th class="sortable" data-col="0" data-type="num">Job ID<span class="sort-ind">↕</span></th>
+          <th class="sortable" data-col="1" data-type="text">Job Title &amp; Link<span class="sort-ind">↕</span></th>
+          <th class="sortable" data-col="2" data-type="text">Source<span class="sort-ind">↕</span></th>
+          <th class="sortable" data-col="3" data-type="text">Resume Prepared<span class="sort-ind">↕</span></th>
+          <th class="sortable" data-col="4" data-type="num">ATS Score<span class="sort-ind">↕</span></th>
+          <th class="sortable" data-col="5" data-type="text">Applied / Status<span class="sort-ind">↕</span></th>
+          <th class="sortable" data-col="6" data-type="text">Dates<span class="sort-ind">↕</span></th>
+          <th>Actions</th>
+        </tr>
+        <tr class="filter-row">
+          <th></th>
+          <th><input type="text" class="col-filter" data-col="1" placeholder="Filter title..."></th>
+          <th><select class="col-filter" data-col="2"><option value="">All</option></select></th>
+          <th><select class="col-filter" data-col="3"><option value="">All</option></select></th>
+          <th></th>
+          <th><select class="col-filter" data-col="5"><option value="">All</option></select></th>
+          <th></th>
+          <th></th>
+        </tr>
       </thead>
       <tbody id="jobs-tbody">
         {rows_html}
       </tbody>
     </table>
   </div>
+  <script>
+    (function() {{
+      const sortState = {{ col: null, dir: 'asc' }};
+
+      function cellText(row, col) {{
+        const cell = row.children[col];
+        return cell ? cell.textContent.trim() : '';
+      }}
+
+      function parseNum(val) {{
+        const cleaned = val.replace(/[^0-9.-]/g, '');
+        const n = parseFloat(cleaned);
+        return Number.isNaN(n) ? -Infinity : n;
+      }}
+
+      function populateSelectFilters() {{
+        const tbody = document.getElementById('jobs-tbody');
+        if (!tbody) return;
+        const rows = Array.from(tbody.querySelectorAll('tr'));
+        document.querySelectorAll('select.col-filter').forEach(sel => {{
+          const col = parseInt(sel.dataset.col, 10);
+          const prev = sel.value;
+          const values = new Set();
+          rows.forEach(r => {{
+            if (r.children.length <= col) return;
+            const v = cellText(r, col);
+            if (v) values.add(v);
+          }});
+          sel.innerHTML = '<option value="">All</option>';
+          Array.from(values).sort((a, b) => a.localeCompare(b)).forEach(v => {{
+            const opt = document.createElement('option');
+            opt.value = v;
+            opt.textContent = v;
+            sel.appendChild(opt);
+          }});
+          if (prev && values.has(prev)) sel.value = prev;
+        }});
+      }}
+
+      function applyFilters() {{
+        const tbody = document.getElementById('jobs-tbody');
+        if (!tbody) return;
+        const filters = Array.from(document.querySelectorAll('.col-filter')).map(el => ({{
+          col: parseInt(el.dataset.col, 10),
+          val: el.value.trim().toLowerCase(),
+          exact: el.tagName === 'SELECT'
+        }}));
+        tbody.querySelectorAll('tr').forEach(row => {{
+          if (row.children.length <= 1) return;
+          const visible = filters.every(f => {{
+            if (!f.val) return true;
+            const txt = cellText(row, f.col).toLowerCase();
+            return f.exact ? txt === f.val : txt.includes(f.val);
+          }});
+          row.style.display = visible ? '' : 'none';
+        }});
+      }}
+
+      function applySort() {{
+        if (sortState.col === null) return;
+        const tbody = document.getElementById('jobs-tbody');
+        if (!tbody) return;
+        const th = document.querySelector(`th.sortable[data-col="${{sortState.col}}"]`);
+        const isNum = th && th.dataset.type === 'num';
+        const rows = Array.from(tbody.querySelectorAll('tr'));
+        rows.sort((a, b) => {{
+          const av = cellText(a, sortState.col);
+          const bv = cellText(b, sortState.col);
+          let cmp = 0;
+          if (isNum) {{
+            cmp = parseNum(av) - parseNum(bv);
+          }} else {{
+            cmp = av.localeCompare(bv, undefined, {{ sensitivity: 'base' }});
+          }}
+          return sortState.dir === 'asc' ? cmp : -cmp;
+        }});
+        rows.forEach(r => tbody.appendChild(r));
+        document.querySelectorAll('th.sortable .sort-ind').forEach(ind => {{
+          ind.textContent = '↕';
+        }});
+        if (th) {{
+          const ind = th.querySelector('.sort-ind');
+          if (ind) ind.textContent = sortState.dir === 'asc' ? '▲' : '▼';
+        }}
+      }}
+
+      document.addEventListener('click', e => {{
+        const th = e.target.closest('th.sortable');
+        if (!th) return;
+        const col = parseInt(th.dataset.col, 10);
+        if (sortState.col === col) {{
+          sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+        }} else {{
+          sortState.col = col;
+          sortState.dir = 'asc';
+        }}
+        applySort();
+      }});
+
+      document.addEventListener('input', e => {{
+        if (e.target.matches('.col-filter')) applyFilters();
+      }});
+      document.addEventListener('change', e => {{
+        if (e.target.matches('.col-filter')) applyFilters();
+      }});
+
+      document.addEventListener('htmx:afterSwap', () => {{
+        populateSelectFilters();
+        applyFilters();
+        applySort();
+      }});
+
+      populateSelectFilters();
+    }})();
+  </script>
 </body>
 </html>"""
 
