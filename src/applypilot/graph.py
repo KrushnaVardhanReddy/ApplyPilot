@@ -302,11 +302,12 @@ def _render_reactive_resume_html(resume: dict[str, Any], template: str = "two-co
         body_html = f"""  <div class="grid">
     <div class="col-left">
       {"<h2>Skills</h2>" + skills_html if skills_html else ""}
-      {"<h2>Experience</h2>" + exp_html if exp_html else ""}
+      {"<h2>Experience</h2>" + exp_html if (exp_html and proj_html) else ""}
       {"<h2>Education</h2>" + edu_html if edu_html else ""}
     </div>
     <div class="col-right">
       {"<h2>Summary</h2><div class='summary-text'>" + summary_content + "</div>" if summary_content else ""}
+      {"<h2>Experience</h2>" + exp_html if (exp_html and not proj_html) else ""}
       {"<h2>Projects</h2>" + proj_html if proj_html else ""}
     </div>
   </div>
