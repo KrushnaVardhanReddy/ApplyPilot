@@ -127,7 +127,9 @@ def _tailor_with_cloudflare(resume: dict[str, Any], jd: str) -> dict[str, Any]:
         if isinstance(parsed.get("headline"), str) and parsed["headline"].strip():
             tailored.setdefault("basics", {})["headline"] = parsed["headline"].strip()
         if isinstance(parsed.get("summary_html"), str) and parsed["summary_html"].strip():
-            tailored.setdefault("summary", {})["content"] = parsed["summary_html"].strip()
+            tailored.setdefault("summary", {})["content"] = (
+                parsed["summary_html"].strip() + current_summary
+            )
 
         is_valid, errors, _ = validate_reactive_resume(tailored)
         if not is_valid:
@@ -187,6 +189,18 @@ def tailor_resume(
 
     jd = state.get("job_description") or ""
     tailored = _tailor_with_cloudflare(tailored, jd)
+
+    # Reorder existing skill groups so those matching the JD appear first (0 extra tokens)
+    skills_items = (tailored.get("sections") or {}).get("skills", {}).get("items")
+    if isinstance(skills_items, list) and jd.strip():
+        jd_lower = jd.lower()
+        skills_items.sort(
+            key=lambda item: sum(
+                1 for kw in ([item.get("name", "")] + (item.get("keywords") or []))
+                if kw and kw.lower() in jd_lower
+            ),
+            reverse=True,
+        )
 
     is_valid, errors, _ = validate_reactive_resume(tailored)
     if not is_valid:

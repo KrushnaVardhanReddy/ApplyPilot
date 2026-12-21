@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, quote
 
 from applypilot.config import PROFILES_DIR, get_user_paths
 from applypilot.database import get_connection, init_db
+from applypilot.discovery.searxng import discover_searxng_jobs
 
 
 def _list_users() -> list[str]:
@@ -110,6 +111,64 @@ def _update_job_status(job_id: int, status: str, user: str | None) -> dict[str, 
     return dict(row) if row else None
 
 
+def _draft_single_job(job_id: int, user: str | None) -> dict[str, Any]:
+    from applypilot.graph import export_or_apply, extract_jd, score_ats, tailor_resume
+
+    db_path = get_user_paths(user)["db_path"]
+    conn = get_connection(db_path)
+    _ensure_ui_columns(conn)
+    row = conn.execute(
+        "SELECT url, title FROM jobs WHERE rowid = ?",
+        (job_id,),
+    ).fetchone()
+    if not row:
+        conn.close()
+        return {}
+
+    state: dict[str, Any] = {
+        "user": user,
+        "current_job": {"url": row["url"], "title": row["title"]},
+        "approved": True,
+        "auto_apply": False,
+    }
+    state.update(extract_jd(state))
+    state.update(tailor_resume(state))
+    state.update(score_ats(state))
+    state.update(export_or_apply(state))
+
+    export_result = state.get("export_result") or {}
+    tailored_resume_path = export_result.get("resume_pdf") or ""
+    score = state.get("ats_score")
+
+    conn.execute(
+        """
+        UPDATE jobs
+        SET tailored_resume_path = ?,
+            tailored_at = CURRENT_TIMESTAMP,
+            score = ?,
+            fit_score = ?,
+            status = 'drafted',
+            apply_status = 'drafted'
+        WHERE rowid = ?
+        """,
+        (tailored_resume_path, score, score, job_id),
+    )
+    conn.commit()
+    updated = conn.execute(
+        """
+        SELECT rowid AS id, url, title, tailored_resume_path,
+               discovered_at, tailored_at,
+               COALESCE(score, fit_score) AS score,
+               COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
+        FROM jobs
+        WHERE rowid = ?
+        """,
+        (job_id,),
+    ).fetchone()
+    conn.close()
+    return dict(updated) if updated else {}
+
+
 def _short_date(val: Any) -> str:
     if not val:
         return "—"
@@ -142,6 +201,7 @@ def _render_row(job: dict[str, Any], user: str | None) -> str:
   <td><span class="badge">{status}</span></td>
   <td><small>Disc: {discovered}<br>Tail: {tailored}</small></td>
   <td class="actions">
+    <button hx-post="/jobs/{jid}/draft{user_q}" hx-target="closest tr" hx-swap="outerHTML" hx-disabled-elt="this">Draft</button>
     <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"approved"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Approve</button>
     <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"applied"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Applied</button>
     <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"skipped"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Skip</button>
@@ -158,6 +218,7 @@ def _render_dashboard(
     active_status = (status_filter or "all").lower()
     q_val = search_query or ""
     jobs, counts = _load_jobs(user, status_filter=active_status, search_query=q_val)
+    user_q = f"?user={quote(user)}" if user else ""
     user_options = "".join(
         f'<option value="{html.escape(u)}" {"selected" if u == user else ""}>{html.escape(u)}</option>'
         for u in ([""] + users)
@@ -182,7 +243,11 @@ def _render_dashboard(
   <script src="https://unpkg.com/htmx.org@1.9.12"></script>
   <style>
     body {{ font-family: system-ui, sans-serif; margin: 2rem; background: #f8fafc; color: #0f172a; }}
-    header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }}
+    header {{ display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }}
+    .header-actions {{ display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }}
+    .fetch-form {{ display: flex; align-items: center; gap: 0.4rem; }}
+    .fetch-form input {{ padding: 0.35rem 0.6rem; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.85rem; }}
+    .fetch-form button {{ padding: 0.35rem 0.75rem; border: 1px solid #0f172a; border-radius: 6px; background: #0f172a; color: #fff; cursor: pointer; font-size: 0.85rem; }}
     .cards {{ display: flex; gap: 1rem; margin-bottom: 1.5rem; }}
     .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.75rem 1.25rem; }}
     .controls {{ display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }}
@@ -202,12 +267,19 @@ def _render_dashboard(
 <body>
   <header>
     <h1>ApplyPilot Job Tracker</h1>
-    <form method="get" action="/">
-      <label for="user-select">Profile:</label>
-      <select id="user-select" name="user" onchange="this.form.submit()">
-        {user_options}
-      </select>
-    </form>
+    <div class="header-actions">
+      <form class="fetch-form" method="post" action="/fetch{user_q}">
+        <input type="text" name="keywords" placeholder="Keywords (e.g. python)" required>
+        <input type="text" name="location" placeholder="Location (optional)">
+        <button type="submit">Fetch Jobs</button>
+      </form>
+      <form method="get" action="/">
+        <label for="user-select">Profile:</label>
+        <select id="user-select" name="user" onchange="this.form.submit()">
+          {user_options}
+        </select>
+      </form>
+    </div>
   </header>
   <div class="cards">
     <div class="card"><strong>Pending:</strong> {counts['pending']}</div>
@@ -244,7 +316,7 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
     try:
         import uvicorn
         from fastapi import FastAPI, Form, HTTPException, Query
-        from fastapi.responses import FileResponse, HTMLResponse
+        from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
         app = FastAPI(title="ApplyPilot Tracker")
 
@@ -277,7 +349,39 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
                 return f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
             return _render_row(job, selected_user or None)
 
-        uvicorn.run(app, host=host, port=port)
+        @app.post("/jobs/{job_id}/draft", response_class=HTMLResponse)
+        def draft_job(
+            job_id: int,
+            selected_user: str | None = Query(default=user, alias="user"),
+        ) -> str:
+            job = _draft_single_job(job_id, selected_user or None)
+            if not job:
+                return f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
+            return _render_row(job, selected_user or None)
+
+        @app.post("/fetch")
+        def fetch_jobs(
+            keywords: str = Form(...),
+            location: str = Form(default=""),
+            selected_user: str | None = Query(default=user, alias="user"),
+        ) -> RedirectResponse:
+            active_user = selected_user or None
+            discover_searxng_jobs(
+                keywords=keywords,
+                location=location.strip() or None,
+                db_path=get_user_paths(active_user)["db_path"],
+            )
+            target = f"/?user={quote(active_user)}" if active_user else "/"
+            return RedirectResponse(url=target, status_code=303)
+
+        uvicorn.run(
+            "applypilot.ui:create_app",
+            factory=True,
+            host=host,
+            port=port,
+            reload=True,
+            reload_dirs=["src"],
+        )
     except ImportError:
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import urlparse
@@ -319,6 +423,25 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
             def do_POST(self) -> None:
                 parsed = urlparse(self.path)
                 parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) == 1 and parts[0] == "fetch":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(length).decode("utf-8")
+                    form = parse_qs(raw)
+                    keywords = (form.get("keywords") or [""])[0].strip()
+                    location = (form.get("location") or [""])[0].strip() or None
+                    qs = parse_qs(parsed.query)
+                    selected = (qs.get("user") or [default_user or ""])[0] or None
+                    if keywords:
+                        discover_searxng_jobs(
+                            keywords=keywords,
+                            location=location,
+                            db_path=get_user_paths(selected)["db_path"],
+                        )
+                    target = f"/?user={quote(selected)}" if selected else "/"
+                    self.send_response(303)
+                    self.send_header("Location", target)
+                    self.end_headers()
+                    return
                 if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "status":
                     job_id = int(parts[1])
                     length = int(self.headers.get("Content-Length", "0"))
@@ -328,6 +451,23 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
                     qs = parse_qs(parsed.query)
                     selected = (qs.get("user") or [default_user or ""])[0] or None
                     job = _update_job_status(job_id, status, selected)
+                    html_out = (
+                        _render_row(job, selected)
+                        if job
+                        else f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
+                    )
+                    body = html_out.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "draft":
+                    job_id = int(parts[1])
+                    qs = parse_qs(parsed.query)
+                    selected = (qs.get("user") or [default_user or ""])[0] or None
+                    job = _draft_single_job(job_id, selected)
                     html_out = (
                         _render_row(job, selected)
                         if job

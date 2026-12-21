@@ -70,3 +70,6 @@ apply:
 
 doctor:
 	$(APPLYPILOT) doctor
+
+clean-db:
+	@if [ -n "$(USER)" ]; then rm -f profiles/$(USER)/jobs.db && echo "Cleared profiles/$(USER)/jobs.db"; else rm -f applypilot.db && echo "Cleared applypilot.db"; fi
