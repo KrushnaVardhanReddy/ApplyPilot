@@ -250,8 +250,11 @@ def hitl_approval(state: PipelineState) -> PipelineState:
     return {"approved": approved}
 
 
+RESUME_TEMPLATES = ("two-column", "single-column", "executive", "minimal")
+
+
 def _render_reactive_resume_html(resume: dict[str, Any], template: str = "two-column") -> str:
-    """Render Reactive Resume JSON into a clean colorful HTML document ('two-column' or 'single-column')."""
+    """Render Reactive Resume JSON into a clean colorful HTML document."""
     import html as html_lib
 
     esc = lambda s: html_lib.escape(str(s or ""))
@@ -314,7 +317,7 @@ def _render_reactive_resume_html(resume: dict[str, Any], template: str = "two-co
             f'<div class="summary-text">{item.get("description") or item.get("summary") or ""}</div></div>'
         )
 
-    if template == "single-column":
+    if template in ("single-column", "executive", "minimal"):
         body_html = f"""  <div class="single-col">
     {"<h2>Summary</h2><div class='summary-text'>" + summary_content + "</div>" if summary_content else ""}
     {"<h2>Experience</h2>" + exp_html if exp_html else ""}
@@ -338,18 +341,39 @@ def _render_reactive_resume_html(resume: dict[str, Any], template: str = "two-co
   </div>
 </body></html>"""
 
+    if template == "executive":
+        theme_css = """
+  .header { background: #1e293b; color: #f8fafc; padding: 18px 22px; border-bottom: 4px solid #d97706; margin-bottom: 14px; }
+  .header h1 { margin: 0; font-size: 21pt; letter-spacing: 0.6px; }
+  .header .headline { font-size: 10.5pt; color: #fcd34d; margin-top: 3px; }
+  .header .contact { font-size: 8.5pt; color: #cbd5e1; margin-top: 6px; }
+  h2 { font-size: 10.5pt; text-transform: uppercase; letter-spacing: 1px; color: #1e293b; border-bottom: 2px solid #d97706; padding-bottom: 3px; margin: 12px 0 6px; }
+"""
+    elif template == "minimal":
+        theme_css = """
+  .header { background: #ffffff; color: #0f172a; padding: 10px 14px; border-left: 4px solid #4f46e5; margin-bottom: 14px; }
+  .header h1 { margin: 0; font-size: 20pt; letter-spacing: 0.3px; }
+  .header .headline { font-size: 10.5pt; color: #4f46e5; margin-top: 2px; }
+  .header .contact { font-size: 8.5pt; color: #64748b; margin-top: 6px; }
+  h2 { font-size: 10pt; text-transform: uppercase; letter-spacing: 0.9px; color: #312e81; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; margin: 10px 0 6px; }
+"""
+    else:
+        theme_css = """
+  .header { background: linear-gradient(135deg, #1e3a8a, #0f766e); color: #fff; padding: 16px 20px; border-radius: 6px; margin-bottom: 14px; }
+  .header h1 { margin: 0; font-size: 20pt; letter-spacing: 0.5px; }
+  .header .headline { font-size: 10.5pt; opacity: 0.92; margin-top: 2px; }
+  .header .contact { font-size: 8.5pt; opacity: 0.85; margin-top: 6px; }
+  h2 { font-size: 10.5pt; text-transform: uppercase; letter-spacing: 0.8px; color: #1e3a8a; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 3px; margin: 10px 0 6px; }
+"""
+
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
   @page {{ size: letter; margin: 0.4in; }}
   body {{ font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; margin: 0; font-size: 9.5pt; line-height: 1.35; }}
-  .header {{ background: linear-gradient(135deg, #1e3a8a, #0f766e); color: #fff; padding: 16px 20px; border-radius: 6px; margin-bottom: 14px; }}
-  .header h1 {{ margin: 0; font-size: 20pt; letter-spacing: 0.5px; }}
-  .header .headline {{ font-size: 10.5pt; opacity: 0.92; margin-top: 2px; }}
-  .header .contact {{ font-size: 8.5pt; opacity: 0.85; margin-top: 6px; }}
+{theme_css}
   .grid {{ display: flex; gap: 16px; }}
   .col-left {{ width: 32%; background: #f8fafc; padding: 12px; border-radius: 6px; border-left: 3px solid #0f766e; }}
   .col-right {{ width: 68%; }}
-  h2 {{ font-size: 10.5pt; text-transform: uppercase; letter-spacing: 0.8px; color: #1e3a8a; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 3px; margin: 10px 0 6px; }}
   .skill-group {{ margin-bottom: 8px; font-size: 8.8pt; }}
   .entry {{ margin-bottom: 9px; }}
   .entry-hdr {{ display: flex; justify-content: space-between; }}

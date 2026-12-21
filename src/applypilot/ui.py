@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote
 
-from applypilot.config import PROFILES_DIR, get_user_paths
+from applypilot.config import PROFILES_DIR, LocalProfileStore, get_user_paths
 from applypilot.database import get_connection, init_db
 from applypilot.discovery.searxng import _extract_source, discover_searxng_jobs
+from applypilot.graph import RESUME_TEMPLATES
 
 
 def _list_users() -> list[str]:
@@ -261,6 +262,14 @@ def _render_dashboard(
         source_filter=active_source,
     )
     user_q = f"?user={quote(user)}" if user else ""
+    try:
+        current_template = LocalProfileStore(user=user).get_profile().get("resume_template", "two-column")
+    except FileNotFoundError:
+        current_template = "two-column"
+    template_options = "".join(
+        f'<option value="{html.escape(t)}" {"selected" if t == current_template else ""}>{html.escape(t)}</option>'
+        for t in RESUME_TEMPLATES
+    )
     user_options = "".join(
         f'<option value="{html.escape(u)}" {"selected" if u == user else ""}>{html.escape(u)}</option>'
         for u in ([""] + users)
@@ -328,6 +337,12 @@ def _render_dashboard(
         <label for="user-select">Profile:</label>
         <select id="user-select" name="user" onchange="this.form.submit()">
           {user_options}
+        </select>
+      </form>
+      <form method="post" action="/profile/template{user_q}">
+        <label for="template-select">Template:</label>
+        <select id="template-select" name="resume_template" onchange="this.form.submit()">
+          {template_options}
         </select>
       </form>
     </div>
@@ -556,6 +571,20 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
                 return f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
             return _render_row(job, selected_user or None)
 
+        @app.post("/profile/template")
+        def update_template(
+            resume_template: str = Form(...),
+            selected_user: str | None = Query(default=user, alias="user"),
+        ) -> RedirectResponse:
+            active_user = selected_user or None
+            if resume_template in RESUME_TEMPLATES:
+                store = LocalProfileStore(user=active_user)
+                profile = store.get_profile()
+                profile["resume_template"] = resume_template
+                store.save_profile(profile)
+            target = f"/?user={quote(active_user)}" if active_user else "/"
+            return RedirectResponse(url=target, status_code=303)
+
         @app.post("/fetch")
         def fetch_jobs(
             keywords: str = Form(...),
@@ -624,6 +653,23 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
             def do_POST(self) -> None:
                 parsed = urlparse(self.path)
                 parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) == 2 and parts[0] == "profile" and parts[1] == "template":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(length).decode("utf-8")
+                    form = parse_qs(raw)
+                    resume_template = (form.get("resume_template") or [""])[0].strip()
+                    qs = parse_qs(parsed.query)
+                    selected = (qs.get("user") or [default_user or ""])[0] or None
+                    if resume_template in RESUME_TEMPLATES:
+                        store = LocalProfileStore(user=selected)
+                        profile = store.get_profile()
+                        profile["resume_template"] = resume_template
+                        store.save_profile(profile)
+                    target = f"/?user={quote(selected)}" if selected else "/"
+                    self.send_response(303)
+                    self.send_header("Location", target)
+                    self.end_headers()
+                    return
                 if len(parts) == 1 and parts[0] == "fetch":
                     length = int(self.headers.get("Content-Length", "0"))
                     raw = self.rfile.read(length).decode("utf-8")
