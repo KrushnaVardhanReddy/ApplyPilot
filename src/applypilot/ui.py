@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, quote
 
 from applypilot.config import PROFILES_DIR, get_user_paths
 from applypilot.database import get_connection, init_db
-from applypilot.discovery.searxng import discover_searxng_jobs
+from applypilot.discovery.searxng import _extract_source, discover_searxng_jobs
 
 
 def _list_users() -> list[str]:
@@ -33,6 +33,7 @@ def _load_jobs(
     user: str | None,
     status_filter: str | None = None,
     search_query: str | None = None,
+    source_filter: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     db_path = get_user_paths(user)["db_path"]
     init_db(db_path)
@@ -40,7 +41,7 @@ def _load_jobs(
     _ensure_ui_columns(conn)
     rows = conn.execute(
         """
-        SELECT rowid AS id, url, title, tailored_resume_path,
+        SELECT rowid AS id, url, title, site, tailored_resume_path,
                discovered_at, tailored_at,
                COALESCE(score, fit_score) AS score,
                COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
@@ -52,7 +53,16 @@ def _load_jobs(
     ).fetchall()
     conn.close()
 
-    all_jobs = [dict(r) for r in rows]
+    all_jobs = []
+    for r in rows:
+        job = dict(r)
+        raw_site = (job.get("site") or "").strip()
+        if not raw_site or raw_site.lower() == "searxng":
+            job["site"] = _extract_source(job.get("url") or "")
+        else:
+            job["site"] = raw_site
+        all_jobs.append(job)
+
     counts = {"pending": 0, "drafted": 0, "applied": 0}
     for j in all_jobs:
         st = (j.get("status") or "pending").lower()
@@ -63,6 +73,9 @@ def _load_jobs(
     if status_filter and status_filter.lower() != "all":
         target = status_filter.lower()
         filtered = [j for j in filtered if (j.get("status") or "pending").lower() == target]
+    if source_filter and source_filter.lower() != "all":
+        target_src = source_filter.lower()
+        filtered = [j for j in filtered if (j.get("site") or "").lower() == target_src]
     if search_query:
         q_lower = search_query.strip().lower()
         if q_lower:
@@ -98,7 +111,7 @@ def _update_job_status(job_id: int, status: str, user: str | None) -> dict[str, 
     conn.commit()
     row = conn.execute(
         """
-        SELECT rowid AS id, url, title, tailored_resume_path,
+        SELECT rowid AS id, url, title, site, tailored_resume_path,
                discovered_at, tailored_at,
                COALESCE(score, fit_score) AS score,
                COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
@@ -180,6 +193,12 @@ def _render_row(job: dict[str, Any], user: str | None) -> str:
     jid = job["id"]
     title = html.escape(str(job.get("title") or "Untitled"))
     url = html.escape(str(job.get("url") or "#"))
+    raw_site = (job.get("site") or "").strip()
+    if not raw_site or raw_site.lower() == "searxng":
+        source_val = _extract_source(job.get("url") or "")
+    else:
+        source_val = raw_site
+    source = html.escape(source_val)
     resume_path = job.get("tailored_resume_path") or ""
     user_q = f"?user={quote(user)}" if user else ""
     if resume_path:
@@ -196,6 +215,7 @@ def _render_row(job: dict[str, Any], user: str | None) -> str:
 <tr id="job-row-{jid}">
   <td>#{jid}</td>
   <td><a href="{url}" target="_blank" rel="noopener">{title}</a></td>
+  <td>{source}</td>
   <td>{resume_cell}</td>
   <td>{score_str}</td>
   <td><span class="badge">{status}</span></td>
@@ -213,27 +233,40 @@ def _render_dashboard(
     user: str | None,
     status_filter: str | None = None,
     search_query: str | None = None,
+    source_filter: str | None = None,
 ) -> str:
     users = _list_users()
     active_status = (status_filter or "all").lower()
+    active_source = (source_filter or "all").lower()
     q_val = search_query or ""
-    jobs, counts = _load_jobs(user, status_filter=active_status, search_query=q_val)
+    all_user_jobs, _ = _load_jobs(user)
+    available_sources = sorted({j["site"] for j in all_user_jobs if j.get("site")})
+    jobs, counts = _load_jobs(
+        user,
+        status_filter=active_status,
+        search_query=q_val,
+        source_filter=active_source,
+    )
     user_q = f"?user={quote(user)}" if user else ""
     user_options = "".join(
         f'<option value="{html.escape(u)}" {"selected" if u == user else ""}>{html.escape(u)}</option>'
         for u in ([""] + users)
     )
+    source_options = "".join(
+        f'<option value="{html.escape(s)}" {"selected" if s.lower() == active_source else ""}>{html.escape(s)}</option>'
+        for s in (["all"] + available_sources)
+    )
     statuses = ["all", "pending", "drafted", "approved", "applied", "skipped"]
     pills_html = "".join(
         f'<button type="button" class="pill {"active" if s == active_status else ""}" '
         f'hx-get="/" hx-vals=\'{{"status":"{s}"}}\' '
-        f'hx-include="[name=\'user\'], [name=\'q\']" '
+        f'hx-include="[name=\'user\'], [name=\'q\'], [name=\'source\']" '
         f'hx-target="#tracker-content" hx-select="#tracker-content" hx-swap="outerHTML">'
         f'{s.capitalize()}</button>'
         for s in statuses
     )
     rows_html = "".join(_render_row(j, user) for j in jobs) or (
-        '<tr><td colspan="7">No jobs found for this profile.</td></tr>'
+        '<tr><td colspan="8">No jobs found for this profile.</td></tr>'
     )
     return f"""<!doctype html>
 <html lang="en">
@@ -292,15 +325,21 @@ def _render_dashboard(
         {pills_html}
       </div>
       <input type="hidden" name="status" value="{html.escape(active_status)}">
+      <select name="source"
+              hx-get="/"
+              hx-include="[name='user'], [name='status'], [name='q']"
+              hx-target="#tracker-content" hx-select="#tracker-content" hx-swap="outerHTML">
+        {source_options}
+      </select>
       <input class="search-input" type="search" name="q" value="{html.escape(q_val)}"
              placeholder="Search job title..."
              hx-get="/" hx-trigger="keyup changed delay:300ms, search"
-             hx-include="[name='user'], [name='status']"
+             hx-include="[name='user'], [name='status'], [name='source']"
              hx-target="#jobs-tbody" hx-select="#jobs-tbody" hx-swap="outerHTML">
     </div>
     <table>
       <thead>
-        <tr><th>Job ID</th><th>Job Title &amp; Link</th><th>Resume Prepared</th><th>ATS Score</th><th>Applied / Status</th><th>Dates</th><th>Actions</th></tr>
+        <tr><th>Job ID</th><th>Job Title &amp; Link</th><th>Source</th><th>Resume Prepared</th><th>ATS Score</th><th>Applied / Status</th><th>Dates</th><th>Actions</th></tr>
       </thead>
       <tbody id="jobs-tbody">
         {rows_html}
@@ -325,8 +364,14 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
             selected_user: str | None = Query(default=user, alias="user"),
             status: str | None = Query(default=None),
             q: str | None = Query(default=None),
+            source: str | None = Query(default=None),
         ) -> str:
-            return _render_dashboard(selected_user or None, status_filter=status, search_query=q)
+            return _render_dashboard(
+                selected_user or None,
+                status_filter=status,
+                search_query=q,
+                source_filter=source,
+            )
 
         @app.get("/jobs/{job_id}/pdf")
         def get_pdf(
@@ -411,8 +456,12 @@ def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -
 
                 status_filter = (qs.get("status") or [""])[0] or None
                 search_query = (qs.get("q") or [""])[0] or None
+                source_filter = (qs.get("source") or [""])[0] or None
                 body = _render_dashboard(
-                    selected, status_filter=status_filter, search_query=search_query
+                    selected,
+                    status_filter=status_filter,
+                    search_query=search_query,
+                    source_filter=source_filter,
                 ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")

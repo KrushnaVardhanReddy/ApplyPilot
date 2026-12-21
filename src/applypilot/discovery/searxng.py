@@ -16,6 +16,32 @@ log = logging.getLogger(__name__)
 DEFAULT_SEARXNG_URL = "http://localhost:8080"
 ATS_SITES = SEARXNG_ATS_SITES
 
+_ATS_SOURCE_MAP: tuple[tuple[str, str], ...] = (
+    ("greenhouse.io", "greenhouse"),
+    ("lever.co", "lever"),
+    ("ashbyhq.com", "ashby"),
+    ("myworkdayjobs.com", "workday"),
+    ("smartrecruiters.com", "smartrecruiters"),
+    ("workable.com", "workable"),
+    ("icims.com", "icims"),
+    ("bamboohr.com", "bamboohr"),
+    ("jobvite.com", "jobvite"),
+    ("taleo.net", "taleo"),
+    ("breezy.hr", "breezy"),
+    ("recruitee.com", "recruitee"),
+)
+
+
+def _extract_source(url: str) -> str:
+    """Extract a normalized ATS/source name from a job URL."""
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    for domain, source in _ATS_SOURCE_MAP:
+        if host == domain or host.endswith(f".{domain}"):
+            return source
+    return host or "unknown"
+
 
 def build_ats_query(
     keywords: str,
@@ -124,9 +150,18 @@ def discover_searxng_jobs(
 
     new_jobs = _deduplicate_urls(conn, parsed_jobs)
     if store and new_jobs:
-        inserted, skipped = store_jobs(
-            conn, new_jobs, site="searxng", strategy="searxng_api"
-        )
+        grouped: dict[str, list[dict]] = {}
+        for job in new_jobs:
+            src = _extract_source(job["url"])
+            grouped.setdefault(src, []).append(job)
+        inserted = 0
+        skipped = 0
+        for src, group_jobs in grouped.items():
+            ins, skp = store_jobs(
+                conn, group_jobs, site=src, strategy="searxng_api"
+            )
+            inserted += ins
+            skipped += skp
         log.info("SearXNG discovery: %d new, %d duplicates", inserted, skipped)
 
     return new_jobs
