@@ -10,6 +10,7 @@ Three-tier extraction cascade (cheapest first):
   Tier 3: LLM-assisted extraction (1 LLM call)
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -513,6 +514,73 @@ def clean_description(text: str) -> str:
     return text.strip()
 
 
+# -- Tier 4 (Optional Fallback): Crawl4AI Markdown extraction -----------------
+
+_BLOCKED_MARKERS = (
+    "verify you are human",
+    "cf-browser-verification",
+    "attention required! | cloudflare",
+    "enable javascript and cookies to continue",
+    "access denied",
+    "captcha",
+    "robot or human",
+)
+
+
+def _is_valid_markdown(markdown: str | None) -> bool:
+    """Validate that extracted Markdown is non-empty, >=150 chars, and not a block/captcha page."""
+    if not markdown:
+        return False
+    cleaned = markdown.strip()
+    if len(cleaned) < 150:
+        return False
+    lowered = cleaned.lower()
+    if any(marker in lowered for marker in _BLOCKED_MARKERS):
+        return False
+    return True
+
+
+def extract_with_crawl4ai(url: str) -> str | None:
+    """Extract clean Markdown from a job posting URL using crawl4ai.AsyncWebCrawler.
+
+    Returns None if crawl4ai is unavailable, extraction fails, or the content
+    is empty, too short (<150 chars), or appears to be a blocked/captcha page.
+    """
+    try:
+        from crawl4ai import AsyncWebCrawler
+    except ImportError:
+        log.debug("crawl4ai is not installed; skipping Crawl4AI extraction")
+        return None
+
+    async def _crawl() -> str | None:
+        async with AsyncWebCrawler() as crawler:
+            res = await crawler.arun(url=url)
+            if not res or not getattr(res, "success", True):
+                return None
+            return getattr(res, "markdown", None)
+
+    try:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                markdown = pool.submit(asyncio.run, _crawl()).result()
+        else:
+            markdown = asyncio.run(_crawl())
+    except Exception as exc:
+        log.warning("Crawl4AI extraction failed for %s: %s", url, exc)
+        return None
+
+    if not _is_valid_markdown(markdown):
+        log.debug("Crawl4AI output rejected by validation for %s", url)
+        return None
+
+    return markdown.strip()
+
+
 # -- Orchestration -----------------------------------------------------------
 
 SITE_DELAYS = {
@@ -593,6 +661,12 @@ def scrape_detail_page(page, url: str) -> dict:
     result["full_description"] = llm_result.get("full_description")
     result["application_url"] = llm_result.get("application_url") or tier2_apply
     result["tier_used"] = 3
+
+    # Optional fallback: Crawl4AI Markdown extraction
+    if not result.get("full_description"):
+        crawl_md = extract_with_crawl4ai(url)
+        if crawl_md:
+            result["full_description"] = crawl_md
 
     if result.get("full_description"):
         result["status"] = "ok" if result.get("application_url") else "partial"

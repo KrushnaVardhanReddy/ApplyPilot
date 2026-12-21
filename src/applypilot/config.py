@@ -1,9 +1,11 @@
 """ApplyPilot configuration: paths, platform detection, user data."""
 
+import json
 import os
 import platform
 import shutil
 from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
 # User data directory — all user-specific files live here
 APP_DIR = Path(os.environ.get("APPLYPILOT_DIR", Path.home() / ".applypilot"))
@@ -276,3 +278,80 @@ def check_tier(required: int, feature: str) -> None:
             _console.print(f"  - {m}")
     _console.print()
     raise SystemExit(1)
+
+
+@runtime_checkable
+class ProfileStore(Protocol):
+    """Interface for loading and persisting user profile and credentials."""
+
+    def get_profile(self) -> dict[str, Any]:
+        """Return the user profile dictionary."""
+        ...
+
+    def save_profile(self, profile: dict[str, Any]) -> None:
+        """Persist the user profile dictionary."""
+        ...
+
+    def get_secret(self, key: str, default: str | None = None) -> str | None:
+        """Retrieve a credential or secret by key."""
+        ...
+
+
+def get_user_paths(user: str | None = None) -> dict[str, Path]:
+    """Resolve user-specific paths, falling back to root defaults when user is unset."""
+    resolved_user = user if user is not None else os.environ.get("APPLYPILOT_USER")
+    if resolved_user:
+        user_dir = Path("profiles") / resolved_user
+        user_dir.mkdir(parents=True, exist_ok=True)
+        return {
+            "profile_path": user_dir / "profile.json",
+            "resume_path": user_dir / "resume.json",
+            "db_path": user_dir / "jobs.db",
+        }
+    return {
+        "profile_path": PROFILE_PATH,
+        "resume_path": RESUME_PATH,
+        "db_path": DB_PATH,
+    }
+
+
+class LocalProfileStore:
+    """Local filesystem ProfileStore backed by `profile.json` and `.env`."""
+
+    def __init__(
+        self,
+        profile_path: Path | None = None,
+        env_path: Path = ENV_PATH,
+        user: str | None = None,
+    ) -> None:
+        self.profile_path = (
+            profile_path if profile_path is not None else get_user_paths(user)["profile_path"]
+        )
+        self.env_path = env_path
+
+    def get_profile(self) -> dict[str, Any]:
+        if not self.profile_path.exists():
+            raise FileNotFoundError(
+                f"Profile not found at {self.profile_path}. Run `applypilot init` first."
+            )
+        return json.loads(self.profile_path.read_text(encoding="utf-8"))
+
+    def save_profile(self, profile: dict[str, Any]) -> None:
+        self.profile_path.parent.mkdir(parents=True, exist_ok=True)
+        self.profile_path.write_text(
+            json.dumps(profile, indent=2), encoding="utf-8"
+        )
+
+    def get_secret(self, key: str, default: str | None = None) -> str | None:
+        val = os.environ.get(key)
+        if val is not None:
+            return val
+        if self.env_path.exists():
+            for line in self.env_path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                if k.strip() == key:
+                    return v.strip().strip('"').strip("'")
+        return default

@@ -143,6 +143,47 @@ def run(
 
 
 @app.command()
+def graph(
+    keywords: str = typer.Option(..., "--keywords", "-k", help="Job search keywords."),
+    location: Optional[str] = typer.Option(None, "--location", "-l", help="Job location filter."),
+    user: Optional[str] = typer.Option(None, "--user", "-u", help="User profile name (e.g. krushna, wife)."),
+    thread_id: str = typer.Option("cli-session", "--thread-id", help="LangGraph thread ID."),
+) -> None:
+    """Run the LangGraph HITL pipeline with interactive terminal approval."""
+    _bootstrap()
+
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.types import Command
+
+    from applypilot.graph import build_pipeline_graph
+
+    compiled = build_pipeline_graph(checkpointer=MemorySaver())
+    config = {"configurable": {"thread_id": thread_id}}
+    result = compiled.invoke(
+        {"keywords": keywords, "location": location, "user": user},
+        config=config,
+    )
+
+    while "__interrupt__" in result:
+        interrupts = result["__interrupt__"]
+        payload = interrupts[0].value if hasattr(interrupts[0], "value") else interrupts[0]
+        if isinstance(payload, dict):
+            job = payload.get("job") or {}
+            console.print(f"\n[bold]Job:[/bold] {job.get('title', 'N/A')} ({job.get('url', 'N/A')})")
+            console.print(f"[bold]ATS Score:[/bold] {payload.get('ats_score', 0.0)}%")
+            prompt_msg = payload.get("message", "Approve tailored resume for export/application?")
+        else:
+            prompt_msg = str(payload)
+
+        approved = typer.confirm(prompt_msg, default=False)
+        result = compiled.invoke(Command(resume={"approved": approved}), config=config)
+
+    if result.get("error"):
+        console.print(f"[yellow]Warning:[/yellow] {result['error']}")
+    console.print(f"[bold]Result:[/bold] {result.get('export_result')}")
+
+
+@app.command()
 def apply(
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Max applications to submit."),
     workers: int = typer.Option(1, "--workers", "-w", help="Number of parallel browser workers."),

@@ -14,6 +14,10 @@ lenient -- banned words ignored; only fabrication and required structure checked
 import re
 import logging
 
+from pydantic import ValidationError
+
+from applypilot.scoring.schemas import ReactiveResume
+
 log = logging.getLogger(__name__)
 
 
@@ -95,6 +99,23 @@ def sanitize_text(text: str) -> str:
 
 
 # ── JSON Field Validation ─────────────────────────────────────────────────
+
+
+def validate_reactive_resume(data: dict) -> tuple[bool, list[str], ReactiveResume | None]:
+    """Validate a tailored resume dict against the ReactiveResume Pydantic v2 schema.
+
+    Returns:
+        Tuple of (is_valid, errors, parsed_model).
+    """
+    try:
+        model = ReactiveResume.model_validate(data)
+        return True, [], model
+    except ValidationError as exc:
+        errors = [
+            f"{'.'.join(str(loc) for loc in err['loc'])}: {err['msg']}"
+            for err in exc.errors()
+        ]
+        return False, errors, None
 
 def validate_json_fields(data: dict, profile: dict, mode: str = "normal") -> dict:
     """Validate individual JSON fields from an LLM-generated tailored resume.
