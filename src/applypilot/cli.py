@@ -204,6 +204,36 @@ def graph(
 
 
 @app.command()
+def batch(
+    keywords: str = typer.Option(..., "--keywords", "-k", help="Job search keywords."),
+    location: str = typer.Option("", "--location", "-l", help="Job location filter."),
+    user: Optional[str] = typer.Option(None, "--user", "-u", help="User profile name (e.g. krushna)."),
+    limit: int = typer.Option(10, "--limit", "-n", help="Maximum number of jobs to draft."),
+) -> None:
+    """Discover jobs and batch-draft tailored resumes without interactive HITL."""
+    _bootstrap()
+    from applypilot.graph import run_batch_draft
+
+    results = run_batch_draft(keywords=keywords, location=location, user=user, limit=limit)
+    console.print(f"[bold]Batch drafted {len(results)} job(s).[/bold]")
+    for item in results:
+        console.print(f"- {item.get('title')} [{item.get('status')}] (score={item.get('score', 'N/A')})")
+
+
+@app.command()
+def ui(
+    user: Optional[str] = typer.Option(None, "--user", "-u", help="Default user profile name."),
+    port: int = typer.Option(8090, "--port", "-p", help="Port to serve the HTMX tracking UI."),
+) -> None:
+    """Start the lightweight HTMX job tracking UI."""
+    _bootstrap()
+    from applypilot.ui import run_ui
+
+    console.print(f"[bold]Starting ApplyPilot UI at http://127.0.0.1:{port}[/bold]")
+    run_ui(user=user, port=port)
+
+
+@app.command()
 def apply(
     limit: Optional[int] = typer.Option(None, "--limit", "-l", help="Max applications to submit."),
     workers: int = typer.Option(1, "--workers", "-w", help="Number of parallel browser workers."),

@@ -420,3 +420,110 @@ def build_pipeline_graph(checkpointer: Any = None):
     builder.add_edge("export_or_apply", END)
 
     return builder.compile(checkpointer=checkpointer or MemorySaver())
+
+
+def _ensure_batch_columns(conn: Any) -> None:
+    """Ensure `score` and `status` columns exist on the `jobs` table."""
+    import sqlite3
+
+    for col_def in ("score REAL", "status TEXT"):
+        try:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_def}")
+        except sqlite3.OperationalError:
+            pass
+    conn.commit()
+
+
+def run_batch_draft(
+    keywords: str,
+    location: str = "",
+    user: str | None = None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Discover jobs and batch-draft tailored resumes + PDFs without interactive HITL."""
+    from datetime import datetime, timezone
+
+    from applypilot.database import get_connection, init_db
+
+    db_path = get_user_paths(user)["db_path"]
+    init_db(db_path)
+    discover_searxng_jobs(keywords=keywords, location=location or None, db_path=db_path)
+
+    conn = get_connection(db_path)
+    _ensure_batch_columns(conn)
+
+    rows = conn.execute(
+        """
+        SELECT rowid AS id, url, title, description, full_description
+        FROM jobs
+        WHERE (tailored_resume_path IS NULL OR tailored_resume_path = '')
+          AND (status IS NULL OR status = '' OR status = 'pending')
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        job = {
+            "id": row["id"],
+            "url": row["url"],
+            "title": row["title"] or keywords,
+            "description": row["full_description"] or row["description"] or "",
+        }
+        state: PipelineState = {
+            "keywords": keywords,
+            "location": location,
+            "user": user,
+            "current_job": job,
+            "approved": True,
+            "auto_apply": False,
+        }
+        try:
+            state.update(extract_jd(state))
+            state.update(tailor_resume(state))
+            state.update(score_ats(state))
+            state.update(export_or_apply(state))
+
+            export_res = state.get("export_result") or {}
+            resume_pdf = export_res.get("resume_pdf") or export_res.get("resume_json") or ""
+            ats_score = float(state.get("ats_score", 0.0))
+            now = datetime.now(timezone.utc).isoformat()
+
+            conn.execute(
+                """
+                UPDATE jobs
+                SET tailored_resume_path = ?,
+                    tailored_at = ?,
+                    score = ?,
+                    fit_score = ?,
+                    status = 'drafted'
+                WHERE url = ?
+                """,
+                (resume_pdf, now, ats_score, int(round(ats_score)), job["url"]),
+            )
+            conn.commit()
+            results.append(
+                {
+                    "id": job["id"],
+                    "url": job["url"],
+                    "title": job["title"],
+                    "score": ats_score,
+                    "status": "drafted",
+                    "tailored_resume_path": resume_pdf,
+                }
+            )
+        except Exception as exc:
+            log.exception("Batch draft failed for %s: %s", job["url"], exc)
+            results.append(
+                {
+                    "id": job["id"],
+                    "url": job["url"],
+                    "title": job["title"],
+                    "status": "error",
+                    "error": str(exc),
+                }
+            )
+
+    conn.close()
+    return results

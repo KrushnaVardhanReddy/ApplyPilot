@@ -1,0 +1,346 @@
+"""Lightweight HTMX tracking UI for ApplyPilot."""
+
+from __future__ import annotations
+
+import html
+import sqlite3
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, quote
+
+from applypilot.config import PROFILES_DIR, get_user_paths
+from applypilot.database import get_connection, init_db
+
+
+def _list_users() -> list[str]:
+    profiles_dir = Path("profiles") if Path("profiles").exists() else PROFILES_DIR
+    if not profiles_dir.exists():
+        return []
+    return sorted(p.name for p in profiles_dir.iterdir() if p.is_dir())
+
+
+def _ensure_ui_columns(conn: sqlite3.Connection) -> None:
+    for col_def in ("score REAL", "status TEXT"):
+        try:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_def}")
+        except sqlite3.OperationalError:
+            pass
+    conn.commit()
+
+
+def _load_jobs(
+    user: str | None,
+    status_filter: str | None = None,
+    search_query: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    db_path = get_user_paths(user)["db_path"]
+    init_db(db_path)
+    conn = get_connection(db_path)
+    _ensure_ui_columns(conn)
+    rows = conn.execute(
+        """
+        SELECT rowid AS id, url, title, tailored_resume_path,
+               discovered_at, tailored_at,
+               COALESCE(score, fit_score) AS score,
+               COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
+        FROM jobs
+        ORDER BY (COALESCE(score, fit_score) IS NULL) ASC,
+                 COALESCE(score, fit_score) DESC,
+                 rowid DESC
+        """
+    ).fetchall()
+    conn.close()
+
+    all_jobs = [dict(r) for r in rows]
+    counts = {"pending": 0, "drafted": 0, "applied": 0}
+    for j in all_jobs:
+        st = (j.get("status") or "pending").lower()
+        if st in counts:
+            counts[st] += 1
+
+    filtered = all_jobs
+    if status_filter and status_filter.lower() != "all":
+        target = status_filter.lower()
+        filtered = [j for j in filtered if (j.get("status") or "pending").lower() == target]
+    if search_query:
+        q_lower = search_query.strip().lower()
+        if q_lower:
+            filtered = [j for j in filtered if q_lower in str(j.get("title") or "").lower()]
+
+    return filtered, counts
+
+
+def _get_job_pdf_path(job_id: int, user: str | None) -> Path | None:
+    db_path = get_user_paths(user)["db_path"]
+    if not Path(db_path).exists():
+        return None
+    conn = get_connection(db_path)
+    row = conn.execute(
+        "SELECT tailored_resume_path FROM jobs WHERE rowid = ?",
+        (job_id,),
+    ).fetchone()
+    conn.close()
+    if not row or not row["tailored_resume_path"]:
+        return None
+    pdf_path = Path(row["tailored_resume_path"])
+    return pdf_path if pdf_path.is_file() else None
+
+
+def _update_job_status(job_id: int, status: str, user: str | None) -> dict[str, Any] | None:
+    db_path = get_user_paths(user)["db_path"]
+    conn = get_connection(db_path)
+    _ensure_ui_columns(conn)
+    conn.execute(
+        "UPDATE jobs SET status = ?, apply_status = ? WHERE rowid = ?",
+        (status, status, job_id),
+    )
+    conn.commit()
+    row = conn.execute(
+        """
+        SELECT rowid AS id, url, title, tailored_resume_path,
+               discovered_at, tailored_at,
+               COALESCE(score, fit_score) AS score,
+               COALESCE(NULLIF(status, ''), NULLIF(apply_status, ''), 'pending') AS status
+        FROM jobs
+        WHERE rowid = ?
+        """,
+        (job_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def _short_date(val: Any) -> str:
+    if not val:
+        return "—"
+    s = str(val).strip()
+    return html.escape(s[:10] if len(s) >= 10 else s)
+
+
+def _render_row(job: dict[str, Any], user: str | None) -> str:
+    jid = job["id"]
+    title = html.escape(str(job.get("title") or "Untitled"))
+    url = html.escape(str(job.get("url") or "#"))
+    resume_path = job.get("tailored_resume_path") or ""
+    user_q = f"?user={quote(user)}" if user else ""
+    if resume_path:
+        pdf_link = f'<a href="/jobs/{jid}/pdf{user_q}" target="_blank" rel="noopener" class="pdf-link">View PDF</a>'
+        resume_cell = f'Yes {pdf_link}<br><small>{html.escape(str(resume_path))}</small>'
+    else:
+        resume_cell = "No"
+    score = job.get("score")
+    score_str = f"{float(score):.1f}%" if score is not None else "—"
+    status = html.escape(str(job.get("status") or "pending"))
+    discovered = _short_date(job.get("discovered_at"))
+    tailored = _short_date(job.get("tailored_at"))
+    return f"""
+<tr id="job-row-{jid}">
+  <td>#{jid}</td>
+  <td><a href="{url}" target="_blank" rel="noopener">{title}</a></td>
+  <td>{resume_cell}</td>
+  <td>{score_str}</td>
+  <td><span class="badge">{status}</span></td>
+  <td><small>Disc: {discovered}<br>Tail: {tailored}</small></td>
+  <td class="actions">
+    <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"approved"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Approve</button>
+    <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"applied"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Applied</button>
+    <button hx-post="/jobs/{jid}/status{user_q}" hx-vals='{{"status":"skipped"}}' hx-target="#job-row-{jid}" hx-swap="outerHTML">Skip</button>
+  </td>
+</tr>"""
+
+
+def _render_dashboard(
+    user: str | None,
+    status_filter: str | None = None,
+    search_query: str | None = None,
+) -> str:
+    users = _list_users()
+    active_status = (status_filter or "all").lower()
+    q_val = search_query or ""
+    jobs, counts = _load_jobs(user, status_filter=active_status, search_query=q_val)
+    user_options = "".join(
+        f'<option value="{html.escape(u)}" {"selected" if u == user else ""}>{html.escape(u)}</option>'
+        for u in ([""] + users)
+    )
+    statuses = ["all", "pending", "drafted", "approved", "applied", "skipped"]
+    pills_html = "".join(
+        f'<button type="button" class="pill {"active" if s == active_status else ""}" '
+        f'hx-get="/" hx-vals=\'{{"status":"{s}"}}\' '
+        f'hx-include="[name=\'user\'], [name=\'q\']" '
+        f'hx-target="#tracker-content" hx-select="#tracker-content" hx-swap="outerHTML">'
+        f'{s.capitalize()}</button>'
+        for s in statuses
+    )
+    rows_html = "".join(_render_row(j, user) for j in jobs) or (
+        '<tr><td colspan="7">No jobs found for this profile.</td></tr>'
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ApplyPilot Tracker</title>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <style>
+    body {{ font-family: system-ui, sans-serif; margin: 2rem; background: #f8fafc; color: #0f172a; }}
+    header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }}
+    .cards {{ display: flex; gap: 1rem; margin-bottom: 1.5rem; }}
+    .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0.75rem 1.25rem; }}
+    .controls {{ display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }}
+    .pills {{ display: flex; gap: 0.4rem; flex-wrap: wrap; }}
+    .pill {{ padding: 0.35rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; cursor: pointer; font-size: 0.85rem; }}
+    .pill.active {{ background: #0f172a; color: #fff; border-color: #0f172a; }}
+    .search-input {{ padding: 0.4rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 6px; min-width: 240px; font-size: 0.9rem; }}
+    table {{ width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e8f0; }}
+    th, td {{ padding: 0.65rem 0.75rem; border-bottom: 1px solid #e2e8f0; text-align: left; font-size: 0.9rem; }}
+    th {{ background: #f1f5f9; }}
+    .badge {{ padding: 0.15rem 0.5rem; border-radius: 999px; background: #e2e8f0; font-size: 0.8rem; }}
+    .pdf-link {{ margin-left: 0.4rem; font-size: 0.8rem; color: #2563eb; text-decoration: none; font-weight: 500; }}
+    .pdf-link:hover {{ text-decoration: underline; }}
+    .actions button {{ margin-right: 0.25rem; padding: 0.25rem 0.5rem; cursor: pointer; }}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ApplyPilot Job Tracker</h1>
+    <form method="get" action="/">
+      <label for="user-select">Profile:</label>
+      <select id="user-select" name="user" onchange="this.form.submit()">
+        {user_options}
+      </select>
+    </form>
+  </header>
+  <div class="cards">
+    <div class="card"><strong>Pending:</strong> {counts['pending']}</div>
+    <div class="card"><strong>Drafted:</strong> {counts['drafted']}</div>
+    <div class="card"><strong>Applied:</strong> {counts['applied']}</div>
+  </div>
+  <div id="tracker-content">
+    <div class="controls">
+      <div class="pills">
+        {pills_html}
+      </div>
+      <input type="hidden" name="status" value="{html.escape(active_status)}">
+      <input class="search-input" type="search" name="q" value="{html.escape(q_val)}"
+             placeholder="Search job title..."
+             hx-get="/" hx-trigger="keyup changed delay:300ms, search"
+             hx-include="[name='user'], [name='status']"
+             hx-target="#jobs-tbody" hx-select="#jobs-tbody" hx-swap="outerHTML">
+    </div>
+    <table>
+      <thead>
+        <tr><th>Job ID</th><th>Job Title &amp; Link</th><th>Resume Prepared</th><th>ATS Score</th><th>Applied / Status</th><th>Dates</th><th>Actions</th></tr>
+      </thead>
+      <tbody id="jobs-tbody">
+        {rows_html}
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>"""
+
+
+def run_ui(user: str | None = None, host: str = "127.0.0.1", port: int = 8090) -> None:
+    """Start the HTMX tracking UI using FastAPI+Uvicorn, or stdlib http.server fallback."""
+    try:
+        import uvicorn
+        from fastapi import FastAPI, Form, HTTPException, Query
+        from fastapi.responses import FileResponse, HTMLResponse
+
+        app = FastAPI(title="ApplyPilot Tracker")
+
+        @app.get("/", response_class=HTMLResponse)
+        def index(
+            selected_user: str | None = Query(default=user, alias="user"),
+            status: str | None = Query(default=None),
+            q: str | None = Query(default=None),
+        ) -> str:
+            return _render_dashboard(selected_user or None, status_filter=status, search_query=q)
+
+        @app.get("/jobs/{job_id}/pdf")
+        def get_pdf(
+            job_id: int,
+            selected_user: str | None = Query(default=user, alias="user"),
+        ) -> FileResponse:
+            pdf_path = _get_job_pdf_path(job_id, selected_user or None)
+            if not pdf_path:
+                raise HTTPException(status_code=404, detail="PDF not found")
+            return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
+
+        @app.post("/jobs/{job_id}/status", response_class=HTMLResponse)
+        def update_status(
+            job_id: int,
+            status: str = Form(...),
+            selected_user: str | None = Query(default=user, alias="user"),
+        ) -> str:
+            job = _update_job_status(job_id, status, selected_user or None)
+            if not job:
+                return f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
+            return _render_row(job, selected_user or None)
+
+        uvicorn.run(app, host=host, port=port)
+    except ImportError:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from urllib.parse import urlparse
+
+        default_user = user
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                parsed = urlparse(self.path)
+                qs = parse_qs(parsed.query)
+                selected = (qs.get("user") or [default_user or ""])[0] or None
+                parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "pdf":
+                    pdf_path = _get_job_pdf_path(int(parts[1]), selected)
+                    if not pdf_path:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    data = pdf_path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.send_header("Content-Disposition", f'inline; filename="{pdf_path.name}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                status_filter = (qs.get("status") or [""])[0] or None
+                search_query = (qs.get("q") or [""])[0] or None
+                body = _render_dashboard(
+                    selected, status_filter=status_filter, search_query=search_query
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                parsed = urlparse(self.path)
+                parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "status":
+                    job_id = int(parts[1])
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(length).decode("utf-8")
+                    form = parse_qs(raw)
+                    status = (form.get("status") or ["pending"])[0]
+                    qs = parse_qs(parsed.query)
+                    selected = (qs.get("user") or [default_user or ""])[0] or None
+                    job = _update_job_status(job_id, status, selected)
+                    html_out = (
+                        _render_row(job, selected)
+                        if job
+                        else f'<tr id="job-row-{job_id}"><td colspan="7">Job not found</td></tr>'
+                    )
+                    body = html_out.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        HTTPServer((host, port), Handler).serve_forever()

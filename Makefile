@@ -8,7 +8,7 @@ JD_FILE ?=
 URL ?=
 APPLY ?=
 
-.PHONY: help install searxng-start searxng-stop setup-profile graph run apply doctor
+.PHONY: help install searxng-start searxng-stop setup-profile graph batch ui run apply doctor
 
 help:
 	@echo "ApplyPilot Makefile"
@@ -55,6 +55,12 @@ setup-profile:
 
 graph:
 	$(APPLYPILOT) graph --keywords "$(KEYWORDS)" --location "$(LOCATION)" $(if $(USER),--user $(USER),) $(if $(JD_FILE),--jd-file $(JD_FILE),) $(if $(URL),--url "$(URL)",) $(if $(APPLY),--apply,)
+
+batch:
+	$(APPLYPILOT) batch --keywords "$(KEYWORDS)" --location "$(LOCATION)" $(if $(USER),--user $(USER),)
+
+ui:
+	$(APPLYPILOT) ui $(if $(USER),--user $(USER),)
 
 run:
 	$(APPLYPILOT) run

@@ -13,6 +13,7 @@ APP_DIR = Path(os.environ.get("APPLYPILOT_DIR", Path.home() / ".applypilot"))
 # Core paths
 DB_PATH = APP_DIR / "applypilot.db"
 PROFILE_PATH = APP_DIR / "profile.json"
+PROFILES_DIR = APP_DIR / "profiles"
 RESUME_PATH = APP_DIR / "resume.txt"
 RESUME_MD_PATH = APP_DIR / "resume.md"
 RESUME_PDF_PATH = APP_DIR / "resume.pdf"
