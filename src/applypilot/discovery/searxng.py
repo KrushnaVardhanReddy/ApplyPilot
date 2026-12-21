@@ -8,16 +8,13 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from applypilot.config import SEARXNG_ATS_SITES
 from applypilot.database import get_connection, init_db, store_jobs
 
 log = logging.getLogger(__name__)
 
 DEFAULT_SEARXNG_URL = "http://localhost:8080"
-ATS_SITES = (
-    "site:greenhouse.io",
-    "site:lever.co",
-    "site:jobs.ashbyhq.com",
-)
+ATS_SITES = SEARXNG_ATS_SITES
 
 
 def build_ats_query(

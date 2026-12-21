@@ -14,6 +14,17 @@ APP_DIR = Path(os.environ.get("APPLYPILOT_DIR", Path.home() / ".applypilot"))
 DB_PATH = APP_DIR / "applypilot.db"
 PROFILE_PATH = APP_DIR / "profile.json"
 PROFILES_DIR = APP_DIR / "profiles"
+
+# SearXNG ATS career page targets (override via SEARXNG_SITES comma-separated env var)
+SEARXNG_ATS_SITES: tuple[str, ...] = tuple(
+    s.strip()
+    for s in os.getenv(
+        "SEARXNG_SITES",
+        "site:greenhouse.io,site:lever.co,site:jobs.ashbyhq.com,"
+        "site:myworkdayjobs.com,site:smartrecruiters.com,site:apply.workable.com,site:icims.com",
+    ).split(",")
+    if s.strip()
+)
 RESUME_PATH = APP_DIR / "resume.txt"
 RESUME_MD_PATH = APP_DIR / "resume.md"
 RESUME_PDF_PATH = APP_DIR / "resume.pdf"
