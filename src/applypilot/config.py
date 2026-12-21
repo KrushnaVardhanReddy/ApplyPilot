@@ -21,7 +21,9 @@ SEARXNG_ATS_SITES: tuple[str, ...] = tuple(
     for s in os.getenv(
         "SEARXNG_SITES",
         "site:greenhouse.io,site:lever.co,site:jobs.ashbyhq.com,"
-        "site:myworkdayjobs.com,site:smartrecruiters.com,site:apply.workable.com,site:icims.com",
+        "site:myworkdayjobs.com,site:smartrecruiters.com,site:apply.workable.com,"
+        "site:icims.com,site:bamboohr.com,site:jobvite.com,site:taleo.net,"
+        "site:ultipro.com,site:recruitee.com,site:breezy.hr,site:rippling.com",
     ).split(",")
     if s.strip()
 )
