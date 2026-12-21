@@ -72,47 +72,51 @@ def extract_jd(state: PipelineState) -> PipelineState:
 
 def _tailor_with_cloudflare(resume: dict[str, Any], jd: str) -> dict[str, Any]:
     """Tailor resume headline and summary using Cloudflare Workers AI."""
+    base_url = os.getenv("LLM_BASE_URL", "").rstrip("/")
+    openai_key = os.getenv("OPENAI_API_KEY")
     account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
     api_token = os.getenv("CLOUDFLARE_API_TOKEN")
-    if not account_id or not api_token or not jd.strip():
+    if not jd.strip() or (not (base_url and openai_key) and not (account_id and api_token)):
         log.debug("Cloudflare Workers AI tailoring skipped (missing credentials or empty JD)")
         return resume
-
-    model = os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct")
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
 
     current_headline = (resume.get("basics") or {}).get("headline", "")
     current_summary = (resume.get("summary") or {}).get("content", "")
     prompt = (
-        "Tailor the candidate's resume headline and summary to match the job description "
-        "without fabricating any experience. Return ONLY a JSON object with keys "
-        '"headline" (string) and "summary_html" (HTML string).\n\n'
+        "Tailor headline and summary_html for this JD without fabricating experience. "
+        'Return ONLY valid JSON with keys "headline" and "summary_html".\n'
         f"Current headline: {current_headline}\n"
-        f"Current summary: {current_summary}\n\n"
-        f"Job description:\n{jd[:4000]}"
+        f"JD:\n{jd[:1500]}"
     )
 
     try:
-        resp = httpx.post(
-            url,
-            headers={"Authorization": f"Bearer {api_token}"},
-            json={
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are a resume tailoring assistant. Respond strictly with valid JSON "
-                            'containing "headline" and "summary_html". Do not fabricate experience.'
-                        ),
-                    },
-                    {"role": "user", "content": prompt},
-                ]
-            },
-            timeout=30.0,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
-        raw_text = (payload.get("result") or {}).get("response", "").strip()
+        messages = [{"role": "user", "content": prompt}]
+        if base_url and openai_key:
+            model = os.getenv("LLM_MODEL", "")
+            if "cloudflare.com" in base_url and not model.startswith(("@cf/", "@hf/")):
+                model = os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct-fast")
+            elif not model:
+                model = "@cf/meta/llama-3.1-8b-instruct-fast"
+            resp = httpx.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {openai_key}"},
+                json={"model": model, "messages": messages},
+                timeout=30.0,
+            )
+            resp.raise_for_status()
+            raw_text = resp.json()["choices"][0]["message"]["content"].strip()
+        else:
+            model = os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct")
+            url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+            resp = httpx.post(
+                url,
+                headers={"Authorization": f"Bearer {api_token}"},
+                json={"messages": messages},
+                timeout=30.0,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            raw_text = (payload.get("result") or {}).get("response", "").strip()
         if raw_text.startswith("```"):
             raw_text = raw_text.strip("`")
             if raw_text.startswith("json"):
