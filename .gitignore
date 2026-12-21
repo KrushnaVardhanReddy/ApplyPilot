@@ -44,3 +44,8 @@ venv/
 
 # Personal profile and resume files
 Krushna/
+
+# Personal profiles, JDs, and resume files
+profiles/
+jd.txt
+Krushna-Vardhan-Reddy-Pakkiragari-Resume*.json
