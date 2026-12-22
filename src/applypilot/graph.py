@@ -372,8 +372,8 @@ def _render_reactive_resume_html(resume: dict[str, Any], template: str = "two-co
   body {{ font-family: 'Segoe UI', Arial, sans-serif; color: #1f2937; margin: 0; font-size: 9.5pt; line-height: 1.35; }}
 {theme_css}
   .grid {{ display: flex; gap: 16px; }}
-  .col-left {{ width: 32%; background: #f8fafc; padding: 12px; border-radius: 6px; border-left: 3px solid #0f766e; }}
-  .col-right {{ width: 68%; padding-right: 12px; border-right: 3px solid #0f766e; border-radius: 6px; }}
+  .col-left {{ width: 32%; background: #f8fafc; padding: 12px; border-radius: 6px; border-left: 3px solid #0f766e; border-right: 3px solid #0f766e; }}
+  .col-right {{ width: 68%; }}
   .skill-group {{ margin-bottom: 8px; font-size: 8.8pt; }}
   .entry {{ margin-bottom: 9px; }}
   .entry-hdr {{ display: flex; justify-content: space-between; }}
